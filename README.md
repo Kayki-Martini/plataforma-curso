@@ -65,3 +65,35 @@ Veja [REVISAO_FINAL.md](docs/REVISAO_FINAL.md) para as alteracoes, testes e limi
 python -m pip install -r requirements-dev.txt
 pytest -v
 ```
+
+## CI/CD
+
+O GitHub Actions executa automaticamente o workflow **CI** em pull requests e
+atualizacoes da branch `main`:
+
+1. executa os testes de backend;
+2. compila o frontend;
+3. compila todas as imagens Docker da aplicacao.
+
+Quando o CI termina com sucesso na `main`, o workflow **CD** publica as imagens
+de frontend, gateway e microservicos no GitHub Container Registry:
+
+```text
+ghcr.io/kayki-martini/plataforma-curso/<servico>:latest
+```
+
+Cada imagem tambem recebe uma tag imutavel com o SHA completo do commit. Para
+um endereco de API diferente durante o build do frontend, configure a variavel
+de Actions `VITE_API_URL` no repositorio antes de executar o CD. Sem essa
+variavel, o build usa `http://localhost:8080`, como no Docker Compose local.
+
+O CD pode ser executado novamente manualmente em **Actions > CD > Run
+workflow**, sempre a partir da branch `main`.
+
+Para atualizar um servidor que usa Docker Compose, autentique-o no GHCR e
+substitua as imagens locais pelas publicadas:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.production.yml pull
+docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --no-build
+```

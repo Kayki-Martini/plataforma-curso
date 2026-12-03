@@ -1,0 +1,27 @@
+services:
+  auth-service:
+    image: ghcr.io/kayki-martini/plataforma-curso/auth-service:latest
+
+  user-service:
+    image: ghcr.io/kayki-martini/plataforma-curso/user-service:latest
+
+  course-service:
+    image: ghcr.io/kayki-martini/plataforma-curso/course-service:latest
+
+  enrollment-service:
+    image: ghcr.io/kayki-martini/plataforma-curso/enrollment-service:latest
+
+  lesson-service:
+    image: ghcr.io/kayki-martini/plataforma-curso/lesson-service:latest
+
+  progress-service:
+    image: ghcr.io/kayki-martini/plataforma-curso/progress-service:latest
+
+  payment-service:
+    image: ghcr.io/kayki-martini/plataforma-curso/payment-service:latest
+
+  gateway:
+    image: ghcr.io/kayki-martini/plataforma-curso/gateway:latest
+
+  frontend:
+    image: ghcr.io/kayki-martini/plataforma-curso/frontend:latest
