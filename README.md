@@ -59,6 +59,18 @@ docker compose up --build
 
 Veja [REVISAO_FINAL.md](docs/REVISAO_FINAL.md) para as alteracoes, testes e limites de validacao.
 
+## Cursos de exemplo
+
+Com a stack em execucao, o seed abaixo cria idempotentemente os dois cursos de
+demonstracao e suas quatro aulas usando uma conta administradora:
+
+```bash
+EAD_ADMIN_EMAIL=admin@exemplo.com \
+EAD_ADMIN_PASSWORD='troque-esta-senha' \
+EAD_ADMIN_CODE='codigo-admin-do-ambiente' \
+python scripts/seed_examples.py
+```
+
 ## Testes automatizados
 
 ```bash
