@@ -528,6 +528,7 @@ def build_story():
         "Exige CPF antes da matricula.",
         "Abre modal de cartao somente na conclusao de aula paga.",
         "Admin cria cursos e aulas no Studio Admin.",
+        "Formata datas de curso sem deslocamento causado pelo fuso horario.",
     ]:
         story.append(bullet(item))
 
@@ -535,7 +536,9 @@ def build_story():
     story.append(p("Comando principal:", "BodyDoc"))
     story.append(p("docker compose up -d --build", "CodeBlock"))
     story.append(p("Acessos: frontend http://localhost:3000, gateway http://localhost:8080/health, Swagger dos servicos nas portas 8001 a 8007.", "BodyDoc"))
-    story.append(p("Validacao desta revisao: analise estatica do codigo; testes e execucao integral da stack requerem ambiente com dependencias e Docker.", "BodyDoc"))
+    story.append(p("Dados demonstrativos: o script scripts/seed_examples.py autentica como administrador e cria idempotentemente dois cursos com duas aulas cada.", "BodyDoc"))
+    story.append(p("Validacao executada em 03/12/2026: 8 testes aprovados, build Vite aprovado, Compose validado e nove imagens Docker construidas pelo CI.", "BodyDoc"))
+    story.append(p("CI/CD: GitHub Actions valida cada atualizacao da main e publica frontend, gateway e sete microservicos no GHCR com tags latest e SHA.", "BodyDoc"))
 
     story.append(p("9. Revisao das regras de negocio", "Section"))
     for item in [
@@ -544,12 +547,14 @@ def build_story():
         "Estados e cidades comparados sem diferenca de caixa, acentos e espacos repetidos.",
         "Matriculas duplicadas bloqueadas e criacao serializada por curso no PostgreSQL para proteger capacidade e grupos.",
         "Datas de curso consistentes; preco positivo para curso pago e zero para gratuito.",
+        "Datas sem horario exibidas sem conversao UTC, evitando o dia anterior em fusos negativos.",
+        "Criacao de aula valida a existencia do curso no course-service e rejeita cursos removidos.",
         "Valores monetarios com ate duas casas decimais e pagamento exatamente igual ao preco da aula.",
-        "Testes de regressao adicionados para identidade, autorizacao, datas, capacidade e pagamento.",
+        "Testes de regressao cobrem identidade, autorizacao, datas, capacidade, integridade de aulas e pagamento.",
     ]:
         story.append(bullet(item))
     story.append(p("10. Limites de implantacao", "Section"))
-    story.append(p("Modo mock simula pagamentos. Liquidacao semanal depende do endpoint administrativo. Uso real exige tokenizacao, credenciais, homologacao e configuracao segura. A suite de testes e o Docker Compose nao foram executados integralmente nesta revisao. Fazer backup antes da migracao de identidade; conflitos legados exigem revisao manual."))
+    story.append(p("Modo mock simula pagamentos. Liquidacao semanal depende do endpoint administrativo. Uso real exige tokenizacao, credenciais, homologacao e configuracao segura. Fazer backup antes da migracao de identidade; conflitos legados exigem revisao manual. CI/CD nao substitui testes de carga, observabilidade, backups ou homologacao de producao."))
 
     return story
 

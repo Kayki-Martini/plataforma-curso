@@ -42,7 +42,7 @@ O sistema cobre o fluxo principal de uma operacao EAD:
 | RNF-01 Seguranca | Proteger rotas com JWT e roles; armazenar senhas com hash. | Implementado. Para producao, substituir segredos padrao, usar HTTPS e revisar armazenamento do token no navegador. |
 | RNF-02 Privacidade | Limitar dados de cartao armazenados e controlar acesso a dados pessoais. | O sistema nao persiste numero completo do cartao nem CVV. Politica de privacidade, retencao e conformidade legal devem ser definidas para producao. |
 | RNF-03 Persistencia | Manter dados em bancos relacionais e arquivos enviados em volumes persistentes. | Volumes Docker configurados; estrategia de backup e restauracao nao documentada. |
-| RNF-04 Implantacao | Facilitar execucao consistente em ambiente local. | Docker Compose configura frontend, gateway, servicos, bancos e volumes. |
+| RNF-04 Implantacao | Facilitar execucao consistente em ambiente local e entrega continua. | Docker Compose configura a stack; GitHub Actions valida e publica nove imagens no GHCR. |
 | RNF-05 Interoperabilidade | Integrar componentes por interfaces HTTP e formatos padronizados. | APIs REST/JSON; FastAPI disponibiliza documentacao OpenAPI/Swagger por servico. |
 | RNF-06 Manutenibilidade | Isolar responsabilidades e persistencia por dominio. | Sete microservicos e bancos separados; integridade entre servicos e logica, sem chaves estrangeiras entre bancos. |
 | RNF-07 Disponibilidade | Expor verificacao de saude e permitir reinicio de containers. | Rotas de health check e politica `restart` existem; alta disponibilidade e SLA nao estao definidos. |
@@ -59,6 +59,7 @@ O sistema cobre o fluxo principal de uma operacao EAD:
 | Autenticacao | JWT HS256, python-jose, passlib/bcrypt |
 | Banco de dados | PostgreSQL 16, um banco por servico |
 | Orquestracao | Docker Compose |
+| CI/CD | GitHub Actions e GitHub Container Registry |
 | Documentacao gerada | Markdown + PDF com ReportLab |
 
 ## 3. Arquitetura
@@ -85,6 +86,7 @@ flowchart LR
 
     Enroll -. consulta .-> Users
     Enroll -. consulta .-> Courses
+    Lessons -. valida curso .-> Courses
     Progress -. consulta .-> Enroll
     Progress -. consulta .-> Lessons
     Progress -. consulta/pagamento .-> Payments
@@ -97,7 +99,11 @@ flowchart LR
 ## 4. Organizacao do repositorio
 
 ```text
+.github/workflows/
+  ci.yml
+  cd.yml
 gateway/
+  Dockerfile
   nginx.conf
 frontend/
   src/App.jsx
@@ -114,6 +120,9 @@ docs/
   SISTEMA_EAD_DOCUMENTACAO.md
   SISTEMA_EAD_DOCUMENTACAO.pdf
 docker-compose.yml
+docker-compose.production.yml
+scripts/
+  seed_examples.py
 README.md
 ```
 
@@ -203,6 +212,7 @@ Endpoints:
 | GET | `/courses/{course_id}` | Detalha curso |
 | POST | `/courses` | Cria curso; admin |
 | PUT | `/courses/{course_id}` | Atualiza curso; admin |
+| DELETE | `/courses/{course_id}` | Remove curso do catálogo; admin |
 
 Campos principais:
 
@@ -287,6 +297,7 @@ Regras:
 
 - Cada curso pode ter no maximo 40 aulas.
 - `order_index` e unico por curso.
+- Antes da criacao, o curso e consultado no `course-service`; cursos inexistentes ou removidos sao rejeitados.
 - `release_week` segue a ordem da aula.
 - Aulas pagas usam o campo `price`.
 - Cards ficam serializados em `cards_json`.
@@ -603,6 +614,7 @@ Comportamentos relevantes:
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Duracao do token | `720` |
 | `ADMIN_REGISTRATION_CODE` | Codigo de criacao admin | `ead-admin-2026` |
 | `VITE_API_URL` | URL base do frontend | `http://localhost:8080` |
+| `COURSE_SERVICE_URL` | Consulta de curso pelo `lesson-service` | `http://localhost:8003` |
 | `DATABASE_URL` | Banco por servico | definido no compose |
 
 ## 12. Como executar
@@ -623,36 +635,53 @@ Acessos:
 - Swagger Progress: `http://localhost:8006/docs`
 - Swagger Payments: `http://localhost:8007/docs`
 
-## 13. Validacao local realizada
+## 13. Dados de demonstracao
 
-Comandos usados para validar o estado atual:
+O script `scripts/seed_examples.py` autentica uma conta administrativa, cria os
+cursos abaixo quando ausentes e adiciona duas aulas a cada curso sem duplicar
+ordens existentes:
 
-```powershell
-Get-ChildItem services -Recurse -Filter main.py | ForEach-Object { .\.venv\Scripts\python.exe -m py_compile $_.FullName }
-.\.venv\Scripts\python.exe -c "import sys; sys.path.insert(0, 'services/user-service'); import app.main; print('user main import ok')"
-.\.venv\Scripts\python.exe -c "import sys; sys.path.insert(0, 'services/lesson-service'); import app.main; print('lesson main import ok')"
-npm run build
-docker compose config --quiet
+1. **Fundamentos de Engenharia de Software**, turma 2027.1, duas aulas pagas.
+2. **Introducao a Dados e Inteligencia Artificial**, turma 2027.1, duas aulas gratuitas.
+
+```bash
+EAD_ADMIN_EMAIL=admin@exemplo.com \
+EAD_ADMIN_PASSWORD='troque-esta-senha' \
+EAD_ADMIN_CODE='codigo-admin-do-ambiente' \
+python scripts/seed_examples.py
 ```
 
-Resultado:
+## 14. CI/CD e validacao
 
-- Backend compila.
-- `user-service` importa.
-- `lesson-service` importa.
-- Frontend builda.
-- Compose valida a configuracao.
+O workflow `CI` executa, em pull requests e na branch `main`, os testes Python, o
+build Vite e o build das nove imagens Docker. Apos sucesso na `main`, o workflow
+`CD` publica as imagens no GHCR com tags `latest` e SHA completo.
 
-## 14. Limites de implantacao e revisao
+Validacao executada em 03/12/2026:
 
-As entregas do marco M5 estao descritas na secao 15. Para uso em producao, configurar segredos proprios, HTTPS, backups, tokenizacao segura de cartoes, credenciais de provedores e homologacao financeira. O modo `mock` simula autorizacoes e liquidacoes; nao realiza cobrancas reais. A liquidacao semanal depende do endpoint administrativo; nao ha agendador autonomo nesta versao.
+- Pytest: 8/8 testes aprovados.
+- Frontend: build Vite aprovado.
+- Compose: `docker compose config --quiet` aprovado.
+- CI: build de nove imagens aprovado.
+- Studio Admin: dois cursos e quatro aulas criados e consultados.
+- Seed: segunda execucao concluida sem duplicidades.
+- Autorizacao: aluno bloqueado com HTTP 403 ao criar curso ou aula.
+- Integridade: aula para curso inexistente bloqueada com HTTP 404.
+- CD: 9/9 imagens publicadas no GHCR.
 
-A revisao de 03/12/2026 reforca as regras de identidade, autorizacao, localidades, datas, matriculas e valores. Foram acrescentados testes de regressao. A verificacao estatica foi executada; a suite completa e o Docker Compose precisam ser executados em ambiente com dependencias instaladas. A migracao de identidade exige backup e correcao manual de eventuais conflitos legados antes de continuar. A lista inicial de cidades nao e um cadastro oficial completo de municipios.
+## 15. Limites de implantacao e revisao
 
-## 15. Entregas de Finalizacao (Fases 8 e 9 - Marco M5)
+As entregas do marco M5 estao descritas na secao 16. Para uso em producao, configurar segredos proprios, HTTPS, backups, tokenizacao segura de cartoes, credenciais de provedores e homologacao financeira. O modo `mock` simula autorizacoes e liquidacoes; nao realiza cobrancas reais. A liquidacao semanal depende do endpoint administrativo; nao ha agendador autonomo nesta versao.
+
+A revisao de 03/12/2026 reforca as regras de identidade, autorizacao, localidades, datas, matriculas e valores. Tambem corrige o deslocamento de datas causado pelo fuso e a criacao de aulas orfas. A migracao de identidade exige backup e correcao manual de eventuais conflitos legados antes de continuar. A lista inicial de cidades nao e um cadastro oficial completo de municipios.
+
+## 16. Entregas de Finalizacao (Fases 8 e 9 - Marco M5)
 
 - **Normalizacao de Cidades e Estados (`user-service`):** tabelas `states` (27 UFs brasileiras) e `cities`, chaves estrangeiras `state_id` e `city_id` em `students`, endpoints `GET /users/locations/states`, `GET /users/locations/cities` e `POST /users/locations/cities`.
 - **Prova Avaliativa ENADE (`lesson-service` + `progress-service`):** tabelas `enade_exams`, `enade_questions` (30 questoes objetivas obrigatorias A-E) e `enade_attempts`; endpoints `/lessons/{lesson_id}/exam`, `/lessons/{lesson_id}/exam/template`, `/lessons/{lesson_id}/exam/attempts` e `/lessons/{lesson_id}/exam/status/{user_id}`. Conclusao de aula com exame exige aprovacao previa no `progress-service`.
 - **Debito Financeiro Semanal e Provedor Configuravel (`payment-service`):** validacao Luhn do cartao, tabela `weekly_settlement_batches`, modo `weekly_debit` (status `scheduled` com `scheduled_debit_at` no fechamento da semana), liquidacao em lote via `POST /payments/settlements/weekly/run` e adapter configuravel (`PAYMENT_PROVIDER=mock|stripe|mercadopago`).
 - **Migracoes Versionadas (Alembic):** configuracao `alembic.ini`, `alembic/env.py` e revisoes `0001_*` nos 7 microsservicos, executadas automaticamente no entrypoint dos Dockerfiles.
 - **Testes Automatizados:** suite `tests/test_business_rules.py` cobrindo localizacao normalizada, janela/grupos/prazos de matricula, prova ENADE de 30 questoes, validacao Luhn/debito semanal e integracao de progresso.
+- **CI/CD:** workflows `CI` e `CD` para validar o projeto e publicar nove imagens Docker no GHCR.
+- **Dados demonstrativos:** seed administrativo idempotente com dois cursos e quatro aulas.
+- **Correções de integridade:** datas sem deslocamento de dia no frontend e bloqueio de aulas vinculadas a cursos inexistentes ou removidos.
