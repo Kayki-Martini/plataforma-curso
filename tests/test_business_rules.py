@@ -128,11 +128,33 @@ def test_enrollment_window_groups_and_deadlines(monkeypatch, tmp_path):
         assert dup.status_code == 409
 
 
-def test_lesson_enade_30_questions_and_grading(tmp_path):
+def test_lesson_enade_30_questions_and_grading(monkeypatch, tmp_path):
     mod = load_service_app("lesson-service", "lesson_enade", tmp_path)
+    monkeypatch.setattr(
+        mod,
+        "fetch_service_json",
+        lambda url, token: (
+            {"id": 1, "is_deleted": False}
+            if url.endswith("/courses/1")
+            else (_ for _ in ()).throw(mod.HTTPException(status_code=404, detail="Curso nao encontrado."))
+        ),
+    )
     with TestClient(mod.app) as client:
         admin_h = make_token("1", "admin")
         aluno_h = make_token("2", "aluno")
+
+        missing_course = client.post(
+            "/lessons",
+            headers=admin_h,
+            json={
+                "course_id": 999,
+                "title": "Aula orfa",
+                "description": "Aula vinculada a um curso que nao existe.",
+                "type": "atividade",
+                "cards": [{"title": "Introducao", "body": "Conteudo da aula.", "asset_type": "texto"}],
+            },
+        )
+        assert missing_course.status_code == 404
 
         lesson = client.post(
             "/lessons",

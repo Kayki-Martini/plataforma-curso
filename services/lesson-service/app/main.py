@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+import requests
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -28,8 +29,10 @@ JWT_SECRET = os.getenv("JWT_SECRET", "super-secret-jwt-key")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "uploads"))
 PUBLIC_ASSET_BASE_URL = os.getenv("PUBLIC_ASSET_BASE_URL", "http://localhost:8080").rstrip("/")
+COURSE_SERVICE_URL = os.getenv("COURSE_SERVICE_URL", "http://localhost:8003")
 MAX_ASSET_SIZE_MB = int(os.getenv("MAX_ASSET_SIZE_MB", "100"))
 MAX_ASSET_SIZE_BYTES = MAX_ASSET_SIZE_MB * 1024 * 1024
+REQUEST_TIMEOUT = 8
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -432,6 +435,31 @@ def ensure_admin(current_user: dict):
         raise HTTPException(status_code=403, detail="Apenas administradores podem executar esta operacao.")
 
 
+def get_raw_token(credentials: HTTPAuthorizationCredentials = Depends(security)) -> str:
+    return credentials.credentials
+
+
+def fetch_service_json(url: str, token: str):
+    try:
+        response = requests.get(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=503, detail=f"Falha ao acessar dependencia: {url}") from exc
+
+    if response.status_code == 404:
+        raise HTTPException(status_code=404, detail="Curso nao encontrado.")
+    if response.status_code >= 400:
+        try:
+            detail = response.json().get("detail", "Erro em servico dependente.")
+        except ValueError:
+            detail = "Erro em servico dependente."
+        raise HTTPException(status_code=502, detail=detail)
+    return response.json()
+
+
 def run_migrations():
     if engine.dialect.name == "sqlite":
         return
@@ -538,9 +566,13 @@ def get_lesson(
 def create_lesson(
     payload: LessonCreate,
     current_user: dict = Depends(get_current_user),
+    token: str = Depends(get_raw_token),
     db: Session = Depends(get_db),
 ):
     ensure_admin(current_user)
+    course = fetch_service_json(f"{COURSE_SERVICE_URL}/courses/{payload.course_id}", token)
+    if course.get("is_deleted"):
+        raise HTTPException(status_code=404, detail="Curso removido do catalogo.")
 
     next_order = (db.query(func.max(Lesson.order_index)).filter(Lesson.course_id == payload.course_id).scalar() or 0) + 1
     order_index = payload.order_index or next_order

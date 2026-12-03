@@ -187,6 +187,7 @@ services:
       DATABASE_URL: postgresql://lesson_user:lesson_pass@lesson-db:5432/lesson_db
       JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-key}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      COURSE_SERVICE_URL: http://course-service:8000
       PUBLIC_ASSET_BASE_URL: ${PUBLIC_ASSET_BASE_URL:-http://localhost:8080}
       UPLOAD_DIR: /app/uploads
       MAX_ASSET_SIZE_MB: ${MAX_ASSET_SIZE_MB:-100}
@@ -196,6 +197,8 @@ services:
     depends_on:
       lesson-db:
         condition: service_healthy
+      course-service:
+        condition: service_started
     ports:
       - "8005:8000"
 
