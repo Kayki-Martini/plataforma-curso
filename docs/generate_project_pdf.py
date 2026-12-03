@@ -317,13 +317,13 @@ def add_service_section(story, title, responsibility, endpoints, rules, table_na
 def build_story():
     story = []
     story.append(p("Plataforma EAD em Microservicos", "DocTitle"))
-    story.append(p("Documentacao tecnica, funcional, arquitetura, modelo de dados e especificacoes. Estado do projeto em 30/10/2026.", "BodyDoc"))
+    story.append(p("Documentacao tecnica, funcional, arquitetura, modelo de dados e especificacoes. Revisao do escopo M5 em 03/12/2026.", "BodyDoc"))
     story.append(Spacer(1, 0.25 * cm))
     story.append(table([
         ["Area", "Resumo"],
         ["Objetivo", "Operar cursos EAD com matricula por CPF, aulas em cards, liberacao semanal, progresso e pagamento por aula."],
         ["Arquitetura", "Frontend React, Nginx gateway, sete microservicos FastAPI e bancos PostgreSQL isolados."],
-        ["Estado", "Fluxo principal implementado; atividade ENADE e debito semanal ainda pendentes."],
+        ["Estado", "Escopo funcional fechado (Fases 0 a 9): normalizacao UF/cidade, prova ENADE 30 questoes, debito semanal, Alembic e testes automatizados."],
     ], [4.0 * cm, 12.3 * cm]))
 
     story.append(p("Requisitos funcionais", "Section"))
@@ -336,11 +336,11 @@ def build_story():
         ["RF-05", "Criar aulas multimidia em sequencia, ate 40 por curso.", "Implementado"],
         ["RF-06", "Liberar aulas semanalmente e exigir conclusao sequencial.", "Implementado"],
         ["RF-07", "Registrar conclusao e exibir percentual e proxima aula.", "Implementado"],
-        ["RF-08", "Cobrar aula paga antes da conclusao e evitar duplicidade.", "Parcial: sem provedor real"],
+        ["RF-08", "Cobrar aula paga antes da conclusao e evitar duplicidade.", "Implementado (Luhn + adapter)"],
         ["RF-09", "Exibir progresso do aluno e visao administrativa da turma.", "Implementado"],
         ["RF-10", "Aplicar prazo de entrega de 180 dias e acesso por 360 dias.", "Implementado"],
-        ["RF-11", "Disponibilizar avaliacao de 30 questoes no padrao ENADE.", "Pendente"],
-        ["RF-12", "Efetuar debito financeiro no fim da semana.", "Pendente"],
+        ["RF-11", "Disponibilizar avaliacao de 30 questoes no padrao ENADE.", "Implementado"],
+        ["RF-12", "Efetuar debito financeiro no fim da semana.", "Implementado"],
     ], [1.3 * cm, 10.8 * cm, 4.2 * cm]))
 
     story.append(p("Requisitos nao funcionais", "Section"))
@@ -507,9 +507,9 @@ def build_story():
         ["Cards multimidia", "Implementado"],
         ["Pagamento por aula paga na conclusao", "Implementado"],
         ["Progresso individual por aluno/turma", "Implementado"],
-        ["Atividade ENADE com 30 questoes objetivas", "Pendente"],
-        ["Debito financeiro no final da semana", "Pendente"],
-        ["Normalizacao cidade/estado em tabelas proprias", "Pendente"],
+        ["Atividade ENADE com 30 questoes objetivas", "Implementado"],
+        ["Debito financeiro no final da semana", "Implementado"],
+        ["Normalizacao cidade/estado em tabelas proprias", "Implementado"],
     ], [11.8 * cm, 4.4 * cm]))
 
     story.append(p("7. Frontend", "Section"))
@@ -535,17 +535,21 @@ def build_story():
     story.append(p("Comando principal:", "BodyDoc"))
     story.append(p("docker compose up -d --build", "CodeBlock"))
     story.append(p("Acessos: frontend http://localhost:3000, gateway http://localhost:8080/health, Swagger dos servicos nas portas 8001 a 8007.", "BodyDoc"))
-    story.append(p("Validacoes realizadas: py_compile dos main.py, import de user-service e lesson-service, build do frontend e docker compose config --quiet.", "BodyDoc"))
+    story.append(p("Validacao desta revisao: analise estatica do codigo; testes e execucao integral da stack requerem ambiente com dependencias e Docker.", "BodyDoc"))
 
-    story.append(p("9. Proximos passos recomendados", "Section"))
+    story.append(p("9. Revisao das regras de negocio", "Section"))
     for item in [
-        "Criar modulo de atividade/prova ENADE com 30 questoes objetivas.",
-        "Especificar e implementar debito no final da semana.",
-        "Normalizar cidades e estados se esse requisito for obrigatorio.",
-        "Adicionar testes automatizados para matricula, liberacao semanal, pagamento e progresso.",
-        "Substituir migracoes em startup por migrations versionadas.",
+        "CPF com 11 digitos, com ou sem mascara na entrada; e-mail normalizado e unico. Migracao 0002 protege registros legados contra conflitos.",
+        "Perfil editavel apenas pelo titular ou administrador; campos obrigatorios nao aceitam nulo.",
+        "Estados e cidades comparados sem diferenca de caixa, acentos e espacos repetidos.",
+        "Matriculas duplicadas bloqueadas e criacao serializada por curso no PostgreSQL para proteger capacidade e grupos.",
+        "Datas de curso consistentes; preco positivo para curso pago e zero para gratuito.",
+        "Valores monetarios com ate duas casas decimais e pagamento exatamente igual ao preco da aula.",
+        "Testes de regressao adicionados para identidade, autorizacao, datas, capacidade e pagamento.",
     ]:
         story.append(bullet(item))
+    story.append(p("10. Limites de implantacao", "Section"))
+    story.append(p("Modo mock simula pagamentos. Liquidacao semanal depende do endpoint administrativo. Uso real exige tokenizacao, credenciais, homologacao e configuracao segura. A suite de testes e o Docker Compose nao foram executados integralmente nesta revisao. Fazer backup antes da migracao de identidade; conflitos legados exigem revisao manual."))
 
     return story
 

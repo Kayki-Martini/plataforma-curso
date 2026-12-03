@@ -34,7 +34,7 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
 security = HTTPBearer()
 
-app = FastAPI(title="progress-service", version="1.0.0", description="Progresso e liberacao sequencial.")
+app = FastAPI(title="progress-service", version="2.0.0", description="Progresso, liberacao sequencial, validacao ENADE e debito semanal.")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -61,6 +61,8 @@ class LessonPaymentData(BaseModel):
     expiry_month: int = Field(ge=1, le=12)
     expiry_year: int = Field(ge=2000, le=2100)
     cvv: str = Field(min_length=3, max_length=4)
+    billing_mode: str = Field(default="weekly_debit", pattern="^(weekly_debit|immediate)$")
+    payment_method_token: str | None = Field(default=None, max_length=120)
 
 
 class ProgressCreate(BaseModel):
@@ -257,11 +259,28 @@ def mark_progress(
     if missing_required:
         raise HTTPException(status_code=400, detail="A ordem das aulas deve ser respeitada.")
 
+    if lesson.get("has_exam"):
+        exam_status = fetch_service_json(
+            f"{LESSON_SERVICE_URL}/lessons/{payload.lesson_id}/exam/status/{payload.user_id}",
+            raw_token,
+        )
+        if not exam_status.get("passed"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Aprovacao na prova ENADE (30 questoes, nota minima {exam_status.get('passing_score')}%) "
+                    "e obrigatoria para concluir esta aula."
+                ),
+            )
+
     lesson_price = Decimal(str(lesson.get("price", 0))).quantize(Decimal("0.01"))
     if lesson_price > 0:
         payments = fetch_service_json(f"{PAYMENT_SERVICE_URL}/payments/{payload.user_id}", raw_token)
-        has_paid_lesson = any(payment.get("lesson_id") == payload.lesson_id and payment.get("status") == "paid" for payment in payments)
-        if not has_paid_lesson:
+        has_valid_payment = any(
+            payment.get("lesson_id") == payload.lesson_id and payment.get("status") in {"paid", "scheduled"}
+            for payment in payments
+        )
+        if not has_valid_payment:
             if not payload.payment:
                 raise HTTPException(
                     status_code=402,
@@ -277,11 +296,13 @@ def mark_progress(
                     "amount": str(lesson_price),
                     "currency": "BRL",
                     "provider": "credit_card",
+                    "billing_mode": payload.payment.billing_mode,
                     "card_holder_name": payload.payment.card_holder_name,
                     "card_number": payload.payment.card_number,
                     "expiry_month": payload.payment.expiry_month,
                     "expiry_year": payload.payment.expiry_year,
                     "cvv": payload.payment.cvv,
+                    "payment_method_token": payload.payment.payment_method_token,
                 },
             )
 

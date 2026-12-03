@@ -65,7 +65,7 @@ class CourseBase(BaseModel):
     start_date: date
     end_date: date
     capacity: int = Field(default=200, ge=1, le=200)
-    price: Decimal = Field(default=Decimal("0.00"), ge=0)
+    price: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=10, decimal_places=2)
     is_paid: bool | None = None
     is_active: bool = True
 
@@ -86,7 +86,7 @@ class CourseUpdate(BaseModel):
     start_date: date | None = None
     end_date: date | None = None
     capacity: int | None = Field(default=None, ge=1, le=200)
-    price: Decimal | None = Field(default=None, ge=0)
+    price: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
     is_paid: bool | None = None
     is_active: bool | None = None
 
@@ -162,6 +162,9 @@ def serialize_course(course: Course) -> CourseResponse:
 
 
 def run_migrations():
+    if engine.dialect.name == "sqlite":
+        return
+
     with engine.begin() as connection:
         connection.execute(text("ALTER TABLE courses ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP;"))
 
@@ -226,6 +229,8 @@ def create_course(
 
     is_paid = payload.is_paid if payload.is_paid is not None else payload.price > 0
     price = payload.price if is_paid else Decimal("0.00")
+    if is_paid and price <= 0:
+        raise HTTPException(status_code=400, detail="Curso pago deve possuir preco positivo.")
     course = Course(
         title=payload.title.strip(),
         description=payload.description.strip(),
@@ -260,6 +265,10 @@ def update_course(
 
     updates = payload.model_dump(exclude_unset=True)
     for key, value in updates.items():
+        if value is None and key not in {"category", "is_paid"}:
+            raise HTTPException(status_code=422, detail=f"Campo {key} nao pode ser nulo.")
+        if key == "is_paid" and value is None:
+            continue
         if isinstance(value, str):
             value = value.strip()
         setattr(course, key, value)
@@ -270,10 +279,12 @@ def update_course(
     if course.capacity > 200:
         raise HTTPException(status_code=400, detail="A capacidade maxima por turma e 200 alunos.")
 
+    if updates.get("is_paid") is None and "price" in updates:
+        course.is_paid = course.price > 0
     if not course.is_paid:
         course.price = Decimal("0.00")
-    elif course.price < 0:
-        raise HTTPException(status_code=400, detail="Preco invalido.")
+    elif course.price <= 0:
+        raise HTTPException(status_code=400, detail="Curso pago deve possuir preco positivo.")
 
     db.commit()
     db.refresh(course)

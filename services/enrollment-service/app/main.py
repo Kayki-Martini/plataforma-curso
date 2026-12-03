@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from datetime import date, datetime, timedelta
 
 import requests
@@ -8,8 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Column, DateTime, Integer, String, UniqueConstraint, create_engine, func
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import Column, DateTime, Integer, String, UniqueConstraint, create_engine, func, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 
@@ -65,6 +67,15 @@ class Enrollment(Base):
 class EnrollmentCreate(BaseModel):
     course_id: int = Field(gt=0)
     cpf: str = Field(min_length=11, max_length=14)
+
+
+    @field_validator("cpf")
+    @classmethod
+    def validate_cpf(cls, value):
+        value = value.strip()
+        if not re.fullmatch(r"(?:[0-9]{11}|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2})", value):
+            raise ValueError("CPF deve conter 11 digitos, com ou sem mascara.")
+        return re.sub(r"[.-]", "", value)
 
 
 class EnrollmentResponse(BaseModel):
@@ -188,6 +199,11 @@ def create_enrollment(
             detail="A matricula so pode ser realizada entre 5 e 1 semanas antes do curso.",
         )
 
+    # Lock transacional por curso: impede que matriculas simultaneas ultrapassem
+    # a capacidade ou recebam grupos inconsistentes no PostgreSQL.
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:namespace, :course_id)"),
+                   {"namespace": 4101, "course_id": payload.course_id})
     existing = (
         db.query(Enrollment)
         .filter(Enrollment.user_id == student["auth_user_id"], Enrollment.course_id == payload.course_id)
@@ -214,7 +230,11 @@ def create_enrollment(
         access_expires_at=now + timedelta(days=360),
     )
     db.add(enrollment)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Aluno ja matriculado neste curso.") from exc
     db.refresh(enrollment)
     touch_user_retention(enrollment.user_id, raw_token, f"matricula_curso_{enrollment.course_id}")
     logger.info("Matricula criada para usuario=%s curso=%s", enrollment.user_id, enrollment.course_id)

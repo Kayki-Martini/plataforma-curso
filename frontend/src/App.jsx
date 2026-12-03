@@ -245,7 +245,7 @@ function detectCardBrand(cardNumber) {
 
 function sumPaidAmount(payments) {
   return payments
-    .filter((item) => item.status === "paid")
+    .filter((item) => item.status === "paid" || item.status === "scheduled")
     .reduce((acc, item) => acc + Number(item.amount ?? 0), 0)
 }
 
@@ -256,6 +256,8 @@ function DashboardPage({
   enrollments,
   progress,
   payments,
+  states,
+  onLoadCities,
   notice,
   onNotice,
   onSaveProfile,
@@ -266,10 +268,13 @@ function DashboardPage({
     email: currentUser?.email ?? "",
     whatsapp: "",
     telegram: "",
+    state_id: "",
+    city_id: "",
     city: "",
     state: "",
     education_level: "medio",
   })
+  const [cities, setCities] = useState([])
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -279,17 +284,43 @@ function DashboardPage({
       email: profile?.email ?? currentUser?.email ?? "",
       whatsapp: profile?.whatsapp ?? "",
       telegram: profile?.telegram ?? "",
+      state_id: profile?.state_id ? String(profile.state_id) : "",
+      city_id: profile?.city_id ? String(profile.city_id) : "",
       city: profile?.city ?? "",
-      state: profile?.state ?? "",
+      state: profile?.state_code ?? profile?.state ?? "",
       education_level: profile?.education_level ?? "medio",
     })
   }, [profile, currentUser])
+
+  useEffect(() => {
+    let cancelled = false
+    async function fetchCities() {
+      if (!form.state || !onLoadCities) {
+        setCities([])
+        return
+      }
+      try {
+        const list = await onLoadCities(form.state)
+        if (!cancelled) {
+          setCities(list)
+        }
+      } catch {
+        if (!cancelled) {
+          setCities([])
+        }
+      }
+    }
+    fetchCities()
+    return () => {
+      cancelled = true
+    }
+  }, [form.state, onLoadCities])
 
   const averageProgress =
     progress.length > 0
       ? Math.round(progress.reduce((acc, item) => acc + item.percentage, 0) / progress.length)
       : 0
-  const paidLessons = payments.filter((item) => item.status === "paid").length
+  const paidLessons = payments.filter((item) => item.status === "paid" || item.status === "scheduled").length
   const totalSpent = sumPaidAmount(payments)
 
   if (currentUser?.role === "admin") {
@@ -417,9 +448,9 @@ function DashboardPage({
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FieldInput label="CPF" value={form.cpf} onChange={(value) => setForm((prev) => ({ ...prev, cpf: value }))} />
+            <FieldInput label="CPF (11 dígitos)" inputMode="numeric" maxLength={14} value={form.cpf} onChange={(value) => setForm((prev) => ({ ...prev, cpf: value }))} />
             <FieldInput label="Nome" value={form.name} onChange={(value) => setForm((prev) => ({ ...prev, name: value }))} />
-            <FieldInput label="Email" value={form.email} onChange={(value) => setForm((prev) => ({ ...prev, email: value }))} />
+            <FieldInput label="Email" type="email" value={form.email} onChange={(value) => setForm((prev) => ({ ...prev, email: value }))} />
             <FieldInput
               label="WhatsApp"
               value={form.whatsapp}
@@ -430,8 +461,56 @@ function DashboardPage({
               value={form.telegram}
               onChange={(value) => setForm((prev) => ({ ...prev, telegram: value }))}
             />
-            <FieldInput label="Cidade" value={form.city} onChange={(value) => setForm((prev) => ({ ...prev, city: value }))} />
-            <FieldInput label="Estado" value={form.state} onChange={(value) => setForm((prev) => ({ ...prev, state: value }))} />
+            <div>
+              <label className="mb-2 block text-sm font-medium text-slate-200">Estado (UF normalizada)</label>
+              <select
+                className="soft-input"
+                onChange={(event) => {
+                  const selectedCode = event.target.value
+                  const matchedState = states.find((item) => item.code === selectedCode)
+                  setForm((prev) => ({
+                    ...prev,
+                    state: selectedCode,
+                    state_id: matchedState ? String(matchedState.id) : "",
+                    city: "",
+                    city_id: "",
+                  }))
+                }}
+                required
+                value={form.state}
+              >
+                <option value="">Selecione a UF</option>
+                {states.map((st) => (
+                  <option key={st.id} value={st.code}>
+                    {st.code} - {st.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-2 block text-sm font-medium text-slate-200">Cidade</label>
+              <input
+                className="soft-input"
+                list="normalized-cities-list"
+                onChange={(event) => {
+                  const val = event.target.value
+                  const matchedCity = cities.find((c) => c.name.toLowerCase() === val.trim().toLowerCase())
+                  setForm((prev) => ({
+                    ...prev,
+                    city: val,
+                    city_id: matchedCity ? String(matchedCity.id) : "",
+                  }))
+                }}
+                placeholder={form.state ? "Escolha ou digite a cidade" : "Selecione primeiro o estado"}
+                required
+                value={form.city}
+              />
+              <datalist id="normalized-cities-list">
+                {cities.map((c) => (
+                  <option key={c.id} value={c.name} />
+                ))}
+              </datalist>
+            </div>
             <div>
               <label className="mb-2 block text-sm font-medium text-slate-200">Escolaridade</label>
               <select
@@ -642,6 +721,9 @@ function LessonsPage({
   selectedCourseId,
   onSelectCourse,
   onCompleteLesson,
+  onLoadExam,
+  onLoadExamStatus,
+  onSubmitExamAttempt,
   onNotice,
   notice,
 }) {
@@ -655,24 +737,66 @@ function LessonsPage({
   const availableLessons = activeProgress?.available_lessons ?? 0
   const [paymentModalLesson, setPaymentModalLesson] = useState(null)
   const [processingLessonId, setProcessingLessonId] = useState(null)
+  const [examModalLesson, setExamModalLesson] = useState(null)
+  const [examData, setExamData] = useState(null)
+  const [examStatusMap, setExamStatusMap] = useState({})
+  const [examAnswers, setExamAnswers] = useState({})
+  const [examResult, setExamResult] = useState(null)
+  const [examLoading, setExamLoading] = useState(false)
+  const [examSubmitting, setExamSubmitting] = useState(false)
   const [paymentForm, setPaymentForm] = useState({
     card_holder_name: currentUser?.name ?? "",
     card_number: "",
     expiry_month: "",
     expiry_year: "",
     cvv: "",
+    billing_mode: "weekly_debit",
   })
 
   useEffect(() => {
     setPaymentModalLesson(null)
+    setExamModalLesson(null)
+    setExamData(null)
+    setExamResult(null)
+    setExamAnswers({})
     setPaymentForm({
       card_holder_name: currentUser?.name ?? "",
       card_number: "",
       expiry_month: "",
       expiry_year: "",
       cvv: "",
+      billing_mode: "weekly_debit",
     })
   }, [currentUser?.name, selectedCourseId])
+
+  useEffect(() => {
+    let cancelled = false
+    async function loadStatuses() {
+      if (!onLoadExamStatus || !currentUser?.id) return
+      const examLessons = lessons.filter((item) => item.has_exam)
+      if (examLessons.length === 0) {
+        setExamStatusMap({})
+        return
+      }
+      const entries = await Promise.all(
+        examLessons.map(async (item) => {
+          try {
+            const st = await onLoadExamStatus(item.id, String(currentUser.id))
+            return [item.id, st]
+          } catch {
+            return [item.id, null]
+          }
+        }),
+      )
+      if (!cancelled) {
+        setExamStatusMap(Object.fromEntries(entries))
+      }
+    }
+    loadStatuses()
+    return () => {
+      cancelled = true
+    }
+  }, [lessons, currentUser?.id, onLoadExamStatus])
 
   const paymentBrand = detectCardBrand(paymentForm.card_number)
 
@@ -684,11 +808,65 @@ function LessonsPage({
       expiry_month: "",
       expiry_year: "",
       cvv: "",
+      billing_mode: "weekly_debit",
     })
   }
 
   function closePaymentModal() {
     setPaymentModalLesson(null)
+  }
+
+  async function openExamModal(lesson) {
+    setExamModalLesson(lesson)
+    setExamData(null)
+    setExamResult(null)
+    setExamAnswers({})
+    setExamLoading(true)
+    try {
+      const data = await onLoadExam(lesson.id)
+      setExamData(data)
+    } catch (error) {
+      onNotice({ type: "error", text: error.message })
+      setExamModalLesson(null)
+    } finally {
+      setExamLoading(false)
+    }
+  }
+
+  function closeExamModal() {
+    setExamModalLesson(null)
+    setExamData(null)
+    setExamResult(null)
+    setExamAnswers({})
+  }
+
+  async function handleExamSubmit(event) {
+    event.preventDefault()
+    if (!examModalLesson || !examData) return
+    const total = examData.questions?.length ?? 30
+    if (Object.keys(examAnswers).length < total) {
+      onNotice({ type: "error", text: `Responda todas as ${total} questoes antes de enviar a prova ENADE.` })
+      return
+    }
+    setExamSubmitting(true)
+    try {
+      const result = await onSubmitExamAttempt(examModalLesson.id, examAnswers)
+      setExamResult(result)
+      if (onLoadExamStatus && currentUser?.id) {
+        const updatedStatus = await onLoadExamStatus(examModalLesson.id, String(currentUser.id))
+        setExamStatusMap((prev) => ({ ...prev, [examModalLesson.id]: updatedStatus }))
+      }
+      onNotice({
+        type: result.passed ? "success" : "error",
+        text: result.passed
+          ? `Aprovado na prova ENADE com ${result.score}% (${result.correct_count}/30).`
+          : `Nota ${result.score}% abaixo do minimo (${result.passing_score}%). Tentativas restantes: ${result.attempts_remaining}.`,
+      })
+    } catch (error) {
+      onNotice({ type: "error", text: error.message })
+    } finally {
+      setExamSubmitting(false)
+    }
   }
 
   async function submitLessonCompletion(lesson, paymentPayload) {
@@ -706,6 +884,10 @@ function LessonsPage({
   }
 
   async function handleLessonAction(lesson, paymentRecord) {
+    if (lesson.has_exam && !examStatusMap[lesson.id]?.passed) {
+      await openExamModal(lesson)
+      return
+    }
     if (Number(lesson.price ?? 0) > 0 && !paymentRecord) {
       openPaymentModal(lesson)
       return
@@ -724,6 +906,7 @@ function LessonsPage({
       expiry_month: Number(paymentForm.expiry_month),
       expiry_year: Number(paymentForm.expiry_year),
       cvv: paymentForm.cvv.trim(),
+      billing_mode: paymentForm.billing_mode,
     })
   }
 
@@ -826,7 +1009,10 @@ function LessonsPage({
             currentUser?.role === "admin" || (availableLessons >= lesson.release_week && lesson.order_index <= completedCount + 1)
           const canComplete = currentUser?.role !== "admin" && unlocked && !completed
           const lessonPrice = Number(lesson.price ?? 0)
-          const paymentRecord = payments.find((item) => item.lesson_id === lesson.id && item.status === "paid")
+          const paymentRecord = payments.find(
+            (item) => item.lesson_id === lesson.id && (item.status === "paid" || item.status === "scheduled"),
+          )
+          const examStatus = examStatusMap[lesson.id]
           const isProcessing = processingLessonId === lesson.id
 
           return (
@@ -846,6 +1032,11 @@ function LessonsPage({
                     <span className="rounded-full bg-white/[0.06] px-3 py-1 text-xs uppercase tracking-[0.25em] text-slate-300">
                       {lesson.cards?.length ?? 0} cards
                     </span>
+                    {lesson.has_exam ? (
+                      <span className="rounded-full bg-fuchsia-500/20 px-3 py-1 text-xs uppercase tracking-[0.25em] text-fuchsia-200">
+                        prova ENADE (30 questoes)
+                      </span>
+                    ) : null}
                   </div>
                   <h2 className="text-2xl font-semibold text-white">
                     {lesson.order_index}. {lesson.title}
@@ -865,17 +1056,34 @@ function LessonsPage({
                     {completed ? "concluida" : unlocked ? "disponivel" : "bloqueada"}
                   </span>
                   {paymentRecord ? (
-                    <span className="rounded-full bg-emerald-500/[0.15] px-3 py-1 text-xs font-semibold uppercase tracking-[0.25em] text-emerald-100">
-                      pago no {paymentRecord.card_brand || "cartao"} final {paymentRecord.card_last_four || "****"}
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-semibold uppercase tracking-[0.25em] ${
+                        paymentRecord.status === "scheduled"
+                          ? "bg-amber-400/20 text-amber-200"
+                          : "bg-emerald-500/[0.15] text-emerald-100"
+                      }`}
+                    >
+                      {paymentRecord.status === "scheduled"
+                        ? `debito semanal agendado (${formatDate(paymentRecord.scheduled_debit_at)})`
+                        : `pago no ${paymentRecord.card_brand || "cartao"} final ${paymentRecord.card_last_four || "****"}`}
                     </span>
+                  ) : null}
+                  {lesson.has_exam && unlocked ? (
+                    <button className="soft-button-muted" onClick={() => openExamModal(lesson)} type="button">
+                      {examStatus?.passed
+                        ? `ENADE aprovado (${examStatus.best_score}%)`
+                        : "Realizar Prova ENADE (30 questoes)"}
+                    </button>
                   ) : null}
                   {canComplete ? (
                     <button className="soft-button-primary" disabled={isProcessing} onClick={() => handleLessonAction(lesson, paymentRecord)} type="button">
                       {isProcessing
                         ? "Processando..."
-                        : lessonPrice > 0 && !paymentRecord
-                          ? `Pagar ${formatCurrency(lessonPrice)} e concluir`
-                          : "Marcar como concluida"}
+                        : lesson.has_exam && !examStatus?.passed
+                          ? "Fazer Prova ENADE primeiro"
+                          : lessonPrice > 0 && !paymentRecord
+                            ? `Autorizar ${formatCurrency(lessonPrice)} e concluir`
+                            : "Marcar como concluida"}
                     </button>
                   ) : null}
                   {lessonPrice > 0 && !completed ? (
@@ -975,20 +1183,156 @@ function LessonsPage({
                 required
                 value={paymentForm.cvv}
               />
-              <div className="rounded-2xl border border-white/10 bg-slate-950/35 px-4 py-3 text-sm text-slate-200">
-                <p className="font-medium text-white">Bandeira identificada</p>
-                <p className="mt-1 text-slate-300">{paymentBrand}</p>
-                <p className="mt-3 font-medium text-white">Valor desta aula</p>
-                <p className="mt-1 text-mango">{formatCurrency(paymentModalLesson.price)}</p>
+              <div>
+                <label className="mb-2 block text-sm font-medium text-slate-200">Modalidade de cobranca</label>
+                <select
+                  className="soft-input"
+                  onChange={(event) => setPaymentForm((prev) => ({ ...prev, billing_mode: event.target.value }))}
+                  value={paymentForm.billing_mode}
+                >
+                  <option value="weekly_debit">Debito no final da semana (RN-37)</option>
+                  <option value="immediate">Liquidacao imediata no cartao</option>
+                </select>
+              </div>
+              <div className="rounded-2xl border border-white/10 bg-slate-950/35 px-4 py-3 text-sm text-slate-200 md:col-span-2">
+                <div className="flex flex-wrap justify-between gap-4">
+                  <div>
+                    <p className="font-medium text-white">Bandeira identificada</p>
+                    <p className="mt-1 text-slate-300">{paymentBrand}</p>
+                  </div>
+                  <div>
+                    <p className="font-medium text-white">Valor desta aula</p>
+                    <p className="mt-1 text-mango">{formatCurrency(paymentModalLesson.price)}</p>
+                  </div>
+                </div>
+                <p className="mt-2 text-xs text-slate-400">
+                  Numero completo e CVV nao sao persistidos (RN-36). No modo semanal, a captura financeira ocorre no fechamento de domingo.
+                </p>
               </div>
             </div>
 
             <button className="soft-button-primary w-full" disabled={processingLessonId === paymentModalLesson.id} type="submit">
               {processingLessonId === paymentModalLesson.id
                 ? "Autorizando cartao e concluindo..."
-                : `Pagar ${formatCurrency(paymentModalLesson.price)} e concluir aula`}
+                : paymentForm.billing_mode === "weekly_debit"
+                  ? `Agendar debito semanal (${formatCurrency(paymentModalLesson.price)}) e concluir`
+                  : `Pagar ${formatCurrency(paymentModalLesson.price)} e concluir aula`}
             </button>
           </form>
+        </div>
+      ) : null}
+
+      {examModalLesson ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 px-4 py-6 backdrop-blur-sm">
+          <div className="glass-panel flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden p-6">
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+              <div>
+                <p className="text-xs uppercase tracking-[0.35em] text-fuchsia-300">avaliacao padrao enade - 30 questoes</p>
+                <h2 className="mt-2 text-2xl font-semibold text-white">{examData?.title || examModalLesson.title}</h2>
+                <p className="mt-1 text-sm text-slate-300">
+                  {examData?.instructions || "Responda todas as 30 questoes objetivas (A a E)."}
+                </p>
+              </div>
+              <button className="soft-button-muted" onClick={closeExamModal} type="button">
+                Fechar
+              </button>
+            </div>
+
+            <div className="mt-4 flex-1 overflow-y-auto pr-2">
+              {examLoading ? (
+                <div className="py-12 text-center text-slate-300">Carregando prova ENADE...</div>
+              ) : examResult ? (
+                <div className="space-y-4">
+                  <div
+                    className={`rounded-3xl border p-5 ${
+                      examResult.passed
+                        ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-100"
+                        : "border-coral/40 bg-coral/10 text-rose-100"
+                    }`}
+                  >
+                    <h3 className="text-xl font-semibold">
+                      {examResult.passed ? "Aprovado na Avaliacao ENADE" : "Nota insuficiente"}
+                    </h3>
+                    <p className="mt-2 text-sm">
+                      Acertos: {examResult.correct_count}/{examResult.total_questions} ({examResult.score}%) - Nota minima: {examResult.passing_score}% - Tentativa {examResult.attempt_number} (restantes: {examResult.attempts_remaining}).
+                    </p>
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {examResult.review?.map((item) => (
+                      <div key={item.question_number} className="rounded-2xl border border-white/10 bg-slate-950/45 p-4 text-xs">
+                        <p className="font-semibold text-white">
+                          Questao {String(item.question_number).padStart(2, "0")} -{" "}
+                          <span className={item.is_correct ? "text-emerald-300" : "text-coral"}>
+                            {item.is_correct ? "Correta" : "Incorreta"}
+                          </span>
+                        </p>
+                        <p className="mt-1 text-slate-300">
+                          Marcada: {item.selected_option} | Gabarito: {item.correct_option}
+                        </p>
+                        {item.explanation ? <p className="mt-1 text-slate-400">{item.explanation}</p> : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : examData ? (
+                <form className="space-y-5" id="enade-exam-form" onSubmit={handleExamSubmit}>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-950/40 px-4 py-3 text-xs text-slate-300">
+                    <span>Respondidas: {Object.keys(examAnswers).length} / {examData.questions?.length ?? 30}</span>
+                    <span>Nota minima: {examData.passing_score}% | Max. tentativas: {examData.max_attempts}</span>
+                  </div>
+                  {examData.questions?.map((q) => (
+                    <article key={q.question_number} className="rounded-3xl border border-white/10 bg-slate-950/40 p-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs uppercase tracking-[0.25em] text-surf">
+                          Questao {String(q.question_number).padStart(2, "0")}
+                        </span>
+                        <span className="rounded-full bg-white/[0.08] px-3 py-1 text-[11px] uppercase tracking-[0.2em] text-slate-300">
+                          {q.competency_area === "formacao_geral" ? "Formacao Geral" : "Componente Especifico"}
+                        </span>
+                      </div>
+                      {q.context_text ? <p className="mt-3 text-xs leading-6 text-slate-400">{q.context_text}</p> : null}
+                      <p className="mt-2 text-sm font-medium text-white">{q.statement}</p>
+                      <div className="mt-3 space-y-2">
+                        {["A", "B", "C", "D", "E"].map((opt) => (
+                          <label
+                            key={opt}
+                            className={`flex cursor-pointer items-start gap-3 rounded-2xl border px-4 py-2.5 text-sm transition ${
+                              examAnswers[String(q.question_number)] === opt
+                                ? "border-surf/60 bg-surf/15 text-white"
+                                : "border-white/10 bg-slate-950/35 text-slate-300 hover:bg-white/[0.06]"
+                            }`}
+                          >
+                            <input
+                              checked={examAnswers[String(q.question_number)] === opt}
+                              className="mt-1 accent-cyan-400"
+                              name={`enade-q-${q.question_number}`}
+                              onChange={() =>
+                                setExamAnswers((prev) => ({ ...prev, [String(q.question_number)]: opt }))
+                              }
+                              type="radio"
+                              value={opt}
+                            />
+                            <span>
+                              <strong className="mr-2 text-white">{opt})</strong>
+                              {q.options?.[opt]}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </article>
+                  ))}
+                </form>
+              ) : null}
+            </div>
+
+            {examData && !examResult && currentUser?.role !== "admin" ? (
+              <div className="mt-4 border-t border-white/10 pt-4">
+                <button className="soft-button-primary w-full" disabled={examSubmitting} form="enade-exam-form" type="submit">
+                  {examSubmitting ? "Corrigindo 30 questoes..." : "Enviar Prova ENADE"}
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </div>
@@ -1002,6 +1346,9 @@ function AdminStudioPage({
   onCreateCourse,
   onCreateLesson,
   onDeleteCourse,
+  onGenerateEnadeTemplate,
+  onLoadWeeklySettlements,
+  onRunWeeklySettlement,
   onNotice,
   onSelectCourse,
   onUpdateCourse,
@@ -1014,6 +1361,59 @@ function AdminStudioPage({
   const [creatingLesson, setCreatingLesson] = useState(false)
   const [deletingCourseId, setDeletingCourseId] = useState("")
   const [uploadingCardIndex, setUploadingCardIndex] = useState(null)
+  const [generatingExamLessonId, setGeneratingExamLessonId] = useState(null)
+  const [settlementsData, setSettlementsData] = useState(null)
+  const [settlementsLoading, setSettlementsLoading] = useState(false)
+  const [runningSettlement, setRunningSettlement] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    async function loadSettlements() {
+      if (activeTab !== "settlements" || !onLoadWeeklySettlements) return
+      setSettlementsLoading(true)
+      try {
+        const data = await onLoadWeeklySettlements()
+        if (!cancelled) setSettlementsData(data)
+      } catch (error) {
+        if (!cancelled) onNotice({ type: "error", text: error.message })
+      } finally {
+        if (!cancelled) setSettlementsLoading(false)
+      }
+    }
+    loadSettlements()
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab, onLoadWeeklySettlements])
+
+  async function handleGenerateEnade(lesson) {
+    setGeneratingExamLessonId(lesson.id)
+    try {
+      await onGenerateEnadeTemplate(lesson.id)
+      onNotice({ type: "success", text: `Prova ENADE (30 questoes) gerada para "${lesson.title}".` })
+    } catch (error) {
+      onNotice({ type: "error", text: error.message })
+    } finally {
+      setGeneratingExamLessonId(null)
+    }
+  }
+
+  async function handleExecuteSettlement(forceAll = false) {
+    setRunningSettlement(true)
+    try {
+      const batch = await onRunWeeklySettlement({ force_all: forceAll })
+      const refreshed = await onLoadWeeklySettlements()
+      setSettlementsData(refreshed)
+      onNotice({
+        type: "success",
+        text: `Lote #${batch.batch_id} liquidado: ${batch.total_payments} cobranca(s) totalizando ${formatCurrency(batch.total_amount)}.`,
+      })
+    } catch (error) {
+      onNotice({ type: "error", text: error.message })
+    } finally {
+      setRunningSettlement(false)
+    }
+  }
   const [courseForm, setCourseForm] = useState(() => createEmptyCourseForm())
   const [lessonForm, setLessonForm] = useState({
     course_id: selectedCourseId ?? "",
@@ -1228,6 +1628,7 @@ function AdminStudioPage({
           {[
             ["courses", "Cursos"],
             ["lessons", "Aulas"],
+            ["settlements", "Financeiro / Debito Semanal"],
           ].map(([key, label]) => (
             <button
               key={key}
@@ -1445,6 +1846,105 @@ function AdminStudioPage({
             </div>
           </div>
         </section>
+      ) : activeTab === "settlements" ? (
+        <section className="space-y-6">
+          <div className="grid gap-4 md:grid-cols-3">
+            <StatCard
+              label="Cobrancas agendadas"
+              value={settlementsData?.pending_count ?? 0}
+              accent="from-mango to-coral"
+            />
+            <StatCard
+              label="Total pendente na semana"
+              value={formatCurrency(settlementsData?.pending_amount ?? 0)}
+              accent="from-surf to-cyan-400"
+            />
+            <StatCard
+              label="Provedor ativo"
+              value={settlementsData?.gateway_provider ?? "mock"}
+              accent="from-emerald-400 to-lime-300"
+            />
+          </div>
+
+          <div className="glass-panel flex flex-col gap-4 p-6 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h2 className="text-2xl font-semibold text-white">Fechamento de Debito Semanal (RF-12 / RN-37)</h2>
+              <p className="mt-1 text-sm text-slate-300">
+                Proximo fechamento previsto: {formatDateTime(settlementsData?.next_settlement_at)}. Execute o lote para liquidar as cobrancas pre-autorizadas da semana.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <button
+                className="soft-button-primary"
+                disabled={runningSettlement}
+                onClick={() => handleExecuteSettlement(false)}
+                type="button"
+              >
+                {runningSettlement ? "Liquidando..." : "Executar Liquidacao Semanal"}
+              </button>
+              <button
+                className="soft-button-muted"
+                disabled={runningSettlement}
+                onClick={() => handleExecuteSettlement(true)}
+                type="button"
+              >
+                Forcar liquidacao total
+              </button>
+            </div>
+          </div>
+
+          {settlementsLoading ? (
+            <div className="glass-panel p-8 text-center text-slate-300">Carregando lotes semanais...</div>
+          ) : (
+            <div className="grid gap-6 xl:grid-cols-2">
+              <div className="glass-panel p-6">
+                <h3 className="text-xl font-semibold text-white">Pagamentos agendados para debito</h3>
+                <div className="mt-4 space-y-3">
+                  {(settlementsData?.pending_payments ?? []).length === 0 ? (
+                    <EmptyState title="Nenhuma cobranca pendente" text="Todas as aulas pagas desta semana ja foram liquidadas." />
+                  ) : (
+                    settlementsData.pending_payments.map((p) => (
+                      <article key={p.id} className="rounded-2xl border border-white/10 bg-slate-950/40 p-4 text-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white">{p.lesson_title || `Aula #${p.lesson_id}`}</span>
+                          <span className="text-mango">{formatCurrency(p.amount)}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-300">
+                          {p.course_title} - Aluno #{p.user_id} - {p.card_brand} final {p.card_last_four}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-400">
+                          Agendado para: {formatDateTime(p.scheduled_debit_at)}
+                        </p>
+                      </article>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="glass-panel p-6">
+                <h3 className="text-xl font-semibold text-white">Historico de lotes liquidados</h3>
+                <div className="mt-4 space-y-3">
+                  {(settlementsData?.batches ?? []).length === 0 ? (
+                    <EmptyState title="Nenhum lote processado" text="Os lotes financeiros semanais executados aparecerao aqui." />
+                  ) : (
+                    settlementsData.batches.map((b) => (
+                      <article key={b.id} className="rounded-2xl border border-white/10 bg-slate-950/40 p-4 text-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white">Lote #{b.id} ({b.gateway_provider})</span>
+                          <span className="text-emerald-300">{formatCurrency(b.total_amount)}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-300">
+                          Semana {formatDate(b.week_start)} a {formatDate(b.week_end)} - {b.total_payments} pagamento(s)
+                        </p>
+                        <p className="mt-1 text-xs text-slate-400">Processado em {formatDateTime(b.processed_at)}</p>
+                      </article>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
       ) : (
         <section className="grid gap-6 xl:grid-cols-[1.05fr,0.95fr]">
           <form className="glass-panel space-y-5 p-6" onSubmit={handleLessonSubmit}>
@@ -1593,9 +2093,30 @@ function AdminStudioPage({
                           <span className="rounded-full bg-surf/[0.15] px-3 py-1 text-xs uppercase tracking-[0.25em] text-surf">
                             {lesson.cards?.length ?? 0} cards
                           </span>
+                          {lesson.has_exam ? (
+                            <span className="rounded-full bg-fuchsia-500/20 px-3 py-1 text-xs uppercase tracking-[0.25em] text-fuchsia-200">
+                              ENADE 30q ativa
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                       <p className="mt-3 text-sm leading-6 text-slate-300">{lesson.description}</p>
+                      {lesson.type === "atividade" ? (
+                        <div className="mt-3">
+                          <button
+                            className="soft-button-muted"
+                            disabled={generatingExamLessonId === lesson.id}
+                            onClick={() => handleGenerateEnade(lesson)}
+                            type="button"
+                          >
+                            {generatingExamLessonId === lesson.id
+                              ? "Gerando 30 questoes..."
+                              : lesson.has_exam
+                                ? "Recriar Prova ENADE (30 questoes)"
+                                : "Gerar Prova ENADE (30 questoes)"}
+                          </button>
+                        </div>
+                      ) : null}
                       <div className="mt-4 grid gap-3">
                         {(lesson.cards ?? []).map((card, index) => (
                           <LessonCardDisplay
@@ -2096,6 +2617,7 @@ function AppShell() {
   const [loading, setLoading] = useState(Boolean(token))
   const [currentUser, setCurrentUser] = useState(null)
   const [profile, setProfile] = useState(null)
+  const [states, setStates] = useState([])
   const [courses, setCourses] = useState([])
   const [enrollments, setEnrollments] = useState([])
   const [progress, setProgress] = useState([])
@@ -2110,8 +2632,9 @@ function AppShell() {
   async function hydrateSession(activeToken) {
     const me = await apiFetch("/auth/me", { token: activeToken })
     const userId = String(me.id)
-    const [profileList, coursesList, enrollmentList, progressList, paymentList] = await Promise.all([
+    const [profileList, statesList, coursesList, enrollmentList, progressList, paymentList] = await Promise.all([
       apiFetch(`/users?auth_user_id=${userId}`, { token: activeToken }),
+      apiFetch("/users/locations/states", { token: activeToken }).catch(() => []),
       apiFetch("/courses", { token: activeToken }),
       apiFetch(`/enrollments/user/${userId}`, { token: activeToken }),
       apiFetch(`/progress/${userId}`, { token: activeToken }),
@@ -2128,6 +2651,7 @@ function AppShell() {
 
       setCurrentUser(me)
       setProfile(profileList[0] ?? null)
+      setStates(statesList)
       setCourses(coursesList)
       setEnrollments(enrollmentList)
       setProgress(progressList)
@@ -2250,14 +2774,25 @@ function AppShell() {
     }
   }
 
+  async function handleLoadCities(stateCode) {
+    if (!token || !stateCode) return []
+    return apiFetch(`/users/locations/cities?state_code=${encodeURIComponent(stateCode)}`, { token })
+  }
+
   async function handleSaveProfile(form) {
+    const cpf = form.cpf.trim()
+    if (!/^(?:[0-9]{11}|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2})$/.test(cpf)) {
+      throw new Error("Informe um CPF com 11 dígitos, com ou sem pontuação.")
+    }
     const payload = {
       auth_user_id: String(currentUser.id),
-      cpf: form.cpf,
-      name: form.name,
-      email: form.email,
+      cpf: cpf.replace(/[.-]/g, ""),
+      name: form.name.trim(),
+      email: form.email.trim().toLowerCase(),
       whatsapp: form.whatsapp,
       telegram: form.telegram,
+      state_id: form.state_id ? Number(form.state_id) : undefined,
+      city_id: form.city_id ? Number(form.city_id) : undefined,
       city: form.city,
       state: form.state,
       education_level: form.education_level,
@@ -2352,6 +2887,45 @@ function AppShell() {
     return createdLesson
   }
 
+  async function handleLoadExam(lessonId) {
+    return apiFetch(`/lessons/${lessonId}/exam`, { token })
+  }
+
+  async function handleLoadExamStatus(lessonId, userId) {
+    return apiFetch(`/lessons/${lessonId}/exam/status/${userId}`, { token })
+  }
+
+  async function handleSubmitExamAttempt(lessonId, answers) {
+    return apiFetch(`/lessons/${lessonId}/exam/attempts`, {
+      token,
+      method: "POST",
+      body: { answers },
+    })
+  }
+
+  async function handleGenerateEnadeTemplate(lessonId) {
+    await apiFetch(`/lessons/${lessonId}/exam/template`, {
+      token,
+      method: "POST",
+    })
+    if (selectedCourseId) {
+      const data = await apiFetch(`/lessons/course/${selectedCourseId}`, { token })
+      setLessons(data)
+    }
+  }
+
+  async function handleLoadWeeklySettlements() {
+    return apiFetch("/payments/settlements/weekly", { token })
+  }
+
+  async function handleRunWeeklySettlement(payload) {
+    return apiFetch("/payments/settlements/weekly/run", {
+      token,
+      method: "POST",
+      body: payload,
+    })
+  }
+
   async function handleCompleteLesson(courseId, lessonId, extraPayload) {
     await apiFetch("/progress", {
       token,
@@ -2366,7 +2940,12 @@ function AppShell() {
     await refreshSession()
     const data = await apiFetch(`/lessons/course/${courseId}`, { token })
     setLessons(data)
-    setNotice({ type: "success", text: extraPayload?.payment ? "Pagamento aprovado e progresso atualizado." : "Progresso atualizado." })
+    const msg = extraPayload?.payment
+      ? extraPayload.payment.billing_mode === "weekly_debit"
+        ? "Debito semanal agendado e progresso atualizado."
+        : "Pagamento aprovado e progresso atualizado."
+      : "Progresso atualizado."
+    setNotice({ type: "success", text: msg })
   }
 
   function handleLogout() {
@@ -2464,11 +3043,13 @@ function AppShell() {
                     currentUser={currentUser}
                     enrollments={enrollments}
                     notice={notice}
+                    onLoadCities={handleLoadCities}
                     onNotice={setNotice}
                     onSaveProfile={handleSaveProfile}
                     payments={payments}
                     profile={profile}
                     progress={progress}
+                    states={states}
                   />
                 }
                 path="/dashboard"
@@ -2495,8 +3076,11 @@ function AppShell() {
                     lessons={lessons}
                     notice={notice}
                     onCompleteLesson={handleCompleteLesson}
+                    onLoadExam={handleLoadExam}
+                    onLoadExamStatus={handleLoadExamStatus}
                     onNotice={setNotice}
                     onSelectCourse={setSelectedCourseId}
+                    onSubmitExamAttempt={handleSubmitExamAttempt}
                     payments={payments}
                     progress={progress}
                     selectedCourseId={selectedCourseId}
@@ -2514,7 +3098,10 @@ function AppShell() {
                       onCreateCourse={handleCreateCourse}
                       onCreateLesson={handleCreateLesson}
                       onDeleteCourse={handleDeleteCourse}
+                      onGenerateEnadeTemplate={handleGenerateEnadeTemplate}
+                      onLoadWeeklySettlements={handleLoadWeeklySettlements}
                       onNotice={setNotice}
+                      onRunWeeklySettlement={handleRunWeeklySettlement}
                       onSelectCourse={setSelectedCourseId}
                       onUpdateCourse={handleUpdateCourse}
                       onUploadLessonAsset={handleUploadLessonAsset}

@@ -1,42 +1,25 @@
-# Plataforma EAD em Microservicos
+# Plataforma EAD em Microservicos (Versao Final)
 
-Sistema completo para gestao de cursos online (EAD) com arquitetura de microservicos, API Gateway, bancos isolados por servico, frontend React + Vite + Tailwind e orquestracao com Docker Compose.
+Sistema completo para gestao de cursos online (EAD) com arquitetura de microservicos, API Gateway, bancos isolados por servico, migracoes versionadas com Alembic, frontend React + Vite + Tailwind, testes automatizados e orquestracao com Docker Compose.
 
 ## Servicos
 
 - `auth-service`: login, registro, JWT e roles (`admin`, `aluno`)
-- `user-service`: perfil dos alunos com CPF unico
+- `user-service`: perfil dos alunos com CPF unico e normalizacao de `states` (27 UFs) e `cities` (RN-06)
 - `course-service`: catalogo e turmas com capacidade maxima de 200 alunos
-- `enrollment-service`: matriculas por CPF, grupos de ate 5 alunos e janela de 5 a 1 semanas antes do inicio
-- `lesson-service`: aulas em cards, com ordem obrigatoria, preco por aula e liberacao semanal
-- `progress-service`: conclusao sequencial das aulas, percentual de progresso e leitura da turma por aluno
-- `payment-service`: pagamentos por aula via cartao de credito
+- `enrollment-service`: matriculas por CPF, grupos de ate 5 alunos, janela de 5 a 1 semanas antes do inicio e prazos de 180/360 dias
+- `lesson-service`: aulas em cards, ordem obrigatoria, preco por aula, liberacao semanal e modulo de **Prova ENADE (30 questoes objetivas)** (RF-11 / RN-25)
+- `progress-service`: conclusao sequencial das aulas, validacao de aprovacao ENADE, percentual de progresso e leitura da turma por aluno
+- `payment-service`: pagamentos por aula via cartao de credito (validacao Luhn, sem persistir PAN/CVV), **debito semanal agendado + liquidacao em lote** (RF-12 / RN-37) e adapter configuravel (`mock`, `stripe`, `mercadopago`)
 - `gateway`: roteamento central via Nginx
-- `frontend`: dashboard web React
-
-## Estrutura
-
-```text
-gateway/
-services/
-  auth-service/
-  user-service/
-  course-service/
-  enrollment-service/
-  lesson-service/
-  progress-service/
-  payment-service/
-frontend/
-```
+- `frontend`: dashboard web React (Aluno e Studio Admin com abas Cursos, Aulas e Financeiro/Debito Semanal)
 
 ## Documentacao tecnica
 
 - [Documentacao tecnica em PDF](docs/SISTEMA_EAD_DOCUMENTACAO.pdf)
 - [Fonte da documentacao em Markdown](docs/SISTEMA_EAD_DOCUMENTACAO.md)
 
-O documento descreve os requisitos funcionais e nao funcionais, arquitetura, servicos, regras de negocio, modelo de dados, execucao e limitacoes conhecidas.
-
-Para regenerar o PDF, instale a dependencia e execute o gerador:
+Para regenerar o PDF:
 
 ```bash
 python -m pip install -r docs/requirements.txt
@@ -45,8 +28,8 @@ python docs/generate_project_pdf.py
 
 ## Como rodar
 
-1. Opcionalmente copie `.env.example` para `.env` e ajuste os valores.
-2. Suba toda a stack:
+1. Opcionalmente copie `.env.example` para `.env` e ajuste os valores (`PAYMENT_PROVIDER=mock|stripe|mercadopago`).
+2. Suba toda a stack (cada servico aplica `alembic upgrade head` automaticamente na inicializacao):
 
 ```bash
 docker compose up --build
@@ -65,34 +48,20 @@ docker compose up --build
   - Progress: `http://localhost:8006/docs`
   - Payments: `http://localhost:8007/docs`
 
-## Fluxo sugerido
+## Revisao final das regras de negocio (03/12/2026)
 
-1. Registre um usuario no frontend.
-2. Complete o perfil do aluno no dashboard.
-3. Crie cursos e aulas no Studio Admin com um usuario `admin`.
-4. Matricule o aluno usando o CPF dentro da janela permitida.
-5. Acompanhe as aulas liberadas semanalmente.
-6. Quando uma aula paga for concluida, informe os dados do cartao para registrar o pagamento e o progresso no mesmo fluxo.
+- CPF canonico (11 digitos) e e-mail normalizado/unico; perfil protegido por titularidade.
+- Localidades comparadas sem diferencas de caixa, acentos e espacos repetidos.
+- Matriculas serializadas por curso e pagamentos por aluno/aula no PostgreSQL para evitar duplicidades concorrentes.
+- Validacao de datas, capacidade e valores monetarios; pagamento pelo valor exato da aula.
+- Migracao `0002_identity`: faca backup antes de atualizar uma base existente. Caso existam CPFs invalidos ou duplicidades apos normalizacao, a migracao interrompe para revisao manual, sem mesclar perfis.
+- `PAYMENT_PROVIDER=mock` e apenas demonstracao, sem cobranca real. Liquidacao semanal via endpoint administrativo. Nao use dados reais de cartao no ambiente de demonstracao.
 
-## Regras de negocio implementadas
+Veja [REVISAO_FINAL.md](docs/REVISAO_FINAL.md) para as alteracoes, testes e limites de validacao.
 
-- Login obrigatorio para uso dos servicos de negocio
-- CPF unico e escolaridade no `user-service`
-- Limite de 200 alunos por turma
-- Janela de matricula entre 35 e 7 dias antes do inicio do curso
-- Entrega final em 180 dias apos a matricula
-- Persistencia do acesso por 2 semestres (360 dias)
-- Grupos automaticos de ate 5 alunos
-- Aulas em cards de texto, imagem, video, PDF, link ou embed
-- Aulas com ordem obrigatoria
-- Limite de 40 aulas por curso
-- Duracao padrao: video 30 min, texto 30 min e atividade 60 min
-- Apenas uma aula nova liberada por semana, baseada na data da matricula
-- Pagamento por aula paga no momento da conclusao
-- Consulta administrativa do progresso individual dos alunos por turma
+## Testes automatizados
 
-## Observacoes
-
-- Cada servico possui seu proprio banco PostgreSQL isolado.
-- Os scripts SQL ficam em `services/*/sql/schema.sql`.
-- Os servicos usam `FastAPI`, com logs basicos e tratamento de erros por `HTTPException`.
+```bash
+python -m pip install -r requirements-dev.txt
+pytest -v
+```

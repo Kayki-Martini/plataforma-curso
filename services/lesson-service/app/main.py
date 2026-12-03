@@ -13,8 +13,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from jose import JWTError, jwt
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Column, DateTime, Integer, Numeric, String, Text, UniqueConstraint, create_engine, func, text
-from sqlalchemy.orm import Session, declarative_base, sessionmaker
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine, func, text
+from sqlalchemy.orm import Session, declarative_base, relationship, sessionmaker
 
 
 logging.basicConfig(
@@ -36,7 +36,7 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
 security = HTTPBearer()
 
-app = FastAPI(title="lesson-service", version="1.1.0", description="Gestao de aulas, cards e sequencia didatica.")
+app = FastAPI(title="lesson-service", version="2.0.0", description="Gestao de aulas, cards, sequencia didatica e prova ENADE (30 questoes).")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -53,6 +53,8 @@ LESSON_TYPES = {
     "atividade": 60,
 }
 MAX_LESSONS_PER_COURSE = 40
+ENADE_REQUIRED_QUESTIONS = 30
+VALID_OPTIONS = {"A", "B", "C", "D", "E"}
 
 CARD_TYPES = {"texto", "imagem", "video", "pdf", "link", "embed"}
 UPLOADABLE_CARD_TYPES = {"imagem", "video", "pdf"}
@@ -87,6 +89,67 @@ class Lesson(Base):
     cards_json = Column(Text, nullable=False, default="[]")
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
+    enade_exam = relationship("EnadeExam", back_populates="lesson", uselist=False, cascade="all, delete-orphan")
+
+
+class EnadeExam(Base):
+    __tablename__ = "enade_exams"
+
+    id = Column(Integer, primary_key=True, index=True)
+    lesson_id = Column(Integer, ForeignKey("lessons.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    title = Column(String(180), nullable=False)
+    instructions = Column(Text, nullable=True)
+    total_questions = Column(Integer, nullable=False, default=ENADE_REQUIRED_QUESTIONS)
+    passing_score = Column(Numeric(5, 2), nullable=False, default=Decimal("60.00"))
+    max_attempts = Column(Integer, nullable=False, default=3)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    lesson = relationship("Lesson", back_populates="enade_exam")
+    questions = relationship(
+        "EnadeQuestion",
+        back_populates="exam",
+        cascade="all, delete-orphan",
+        order_by="EnadeQuestion.question_number",
+    )
+
+
+class EnadeQuestion(Base):
+    __tablename__ = "enade_questions"
+    __table_args__ = (UniqueConstraint("exam_id", "question_number", name="uq_exam_question_number"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    exam_id = Column(Integer, ForeignKey("enade_exams.id", ondelete="CASCADE"), nullable=False, index=True)
+    question_number = Column(Integer, nullable=False)
+    competency_area = Column(String(60), nullable=False, default="componente_especifico")
+    context_text = Column(Text, nullable=True)
+    statement = Column(Text, nullable=False)
+    option_a = Column(Text, nullable=False)
+    option_b = Column(Text, nullable=False)
+    option_c = Column(Text, nullable=False)
+    option_d = Column(Text, nullable=False)
+    option_e = Column(Text, nullable=False)
+    correct_option = Column(String(1), nullable=False)
+    explanation = Column(Text, nullable=True)
+
+    exam = relationship("EnadeExam", back_populates="questions")
+
+
+class EnadeAttempt(Base):
+    __tablename__ = "enade_attempts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    exam_id = Column(Integer, ForeignKey("enade_exams.id", ondelete="CASCADE"), nullable=False, index=True)
+    lesson_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(String(50), nullable=False, index=True)
+    attempt_number = Column(Integer, nullable=False)
+    answers_json = Column(Text, nullable=False)
+    correct_count = Column(Integer, nullable=False)
+    total_questions = Column(Integer, nullable=False, default=ENADE_REQUIRED_QUESTIONS)
+    score = Column(Numeric(5, 2), nullable=False)
+    passed = Column(Boolean, nullable=False, default=False)
+    submitted_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
 
 class LessonCard(BaseModel):
     title: str = Field(min_length=1, max_length=120)
@@ -115,7 +178,7 @@ class LessonCreate(BaseModel):
     description: str = Field(min_length=10)
     type: str = Field(pattern="^(video|texto|atividade)$")
     order_index: int | None = Field(default=None, gt=0, le=MAX_LESSONS_PER_COURSE)
-    price: Decimal = Field(default=Decimal("0.00"), ge=0)
+    price: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=10, decimal_places=2)
     content: str | None = None
     cards: list[LessonCard] = Field(default_factory=list, min_length=1, max_length=20)
 
@@ -134,6 +197,9 @@ class LessonResponse(BaseModel):
     price: Decimal
     content: str | None
     cards: list[LessonCard]
+    has_exam: bool = False
+    exam_passing_score: float | None = None
+    exam_max_attempts: int | None = None
     created_at: datetime
 
 
@@ -143,6 +209,41 @@ class LessonAssetUploadResponse(BaseModel):
     filename: str
     content_type: str | None
     size_bytes: int
+
+
+class EnadeQuestionInput(BaseModel):
+    question_number: int = Field(ge=1, le=ENADE_REQUIRED_QUESTIONS)
+    competency_area: str = Field(default="componente_especifico", pattern="^(formacao_geral|componente_especifico)$")
+    context_text: str | None = Field(default=None, max_length=4000)
+    statement: str = Field(min_length=5, max_length=4000)
+    option_a: str = Field(min_length=1, max_length=1000)
+    option_b: str = Field(min_length=1, max_length=1000)
+    option_c: str = Field(min_length=1, max_length=1000)
+    option_d: str = Field(min_length=1, max_length=1000)
+    option_e: str = Field(min_length=1, max_length=1000)
+    correct_option: str = Field(pattern="^[A-Ea-e]$")
+    explanation: str | None = Field(default=None, max_length=2000)
+
+
+class EnadeExamCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=180)
+    instructions: str | None = Field(default=None, max_length=4000)
+    passing_score: Decimal = Field(default=Decimal("60.00"), gt=0, le=100)
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    questions: list[EnadeQuestionInput]
+
+    @model_validator(mode="after")
+    def validate_thirty_questions(self):
+        if len(self.questions) != ENADE_REQUIRED_QUESTIONS:
+            raise ValueError(f"A prova ENADE deve conter exatamente {ENADE_REQUIRED_QUESTIONS} questoes objetivas.")
+        numbers = sorted(q.question_number for q in self.questions)
+        if numbers != list(range(1, ENADE_REQUIRED_QUESTIONS + 1)):
+            raise ValueError("As questoes devem estar numeradas sequencialmente de 1 a 30 sem repeticao.")
+        return self
+
+
+class EnadeAttemptSubmit(BaseModel):
+    answers: dict[str, str] = Field(description="Mapa {numero_questao: 'A'|'B'|'C'|'D'|'E'} para as 30 questoes.")
 
 
 def get_db():
@@ -243,6 +344,7 @@ def serialize_lesson(lesson: Lesson) -> LessonResponse:
         first_text_card = next((card.body for card in cards if card.asset_type == "texto" and card.body), None)
         fallback_content = first_text_card
 
+    exam = lesson.enade_exam
     return LessonResponse(
         id=lesson.id,
         course_id=lesson.course_id,
@@ -255,8 +357,63 @@ def serialize_lesson(lesson: Lesson) -> LessonResponse:
         price=lesson.price,
         content=fallback_content,
         cards=cards,
+        has_exam=exam is not None,
+        exam_passing_score=float(exam.passing_score) if exam else None,
+        exam_max_attempts=exam.max_attempts if exam else None,
         created_at=lesson.created_at,
     )
+
+
+def serialize_exam(exam: EnadeExam, *, include_answer_key: bool) -> dict:
+    return {
+        "id": exam.id,
+        "lesson_id": exam.lesson_id,
+        "title": exam.title,
+        "instructions": exam.instructions,
+        "total_questions": exam.total_questions,
+        "passing_score": float(exam.passing_score),
+        "max_attempts": exam.max_attempts,
+        "questions": [
+            {
+                "question_number": q.question_number,
+                "competency_area": q.competency_area,
+                "context_text": q.context_text,
+                "statement": q.statement,
+                "options": {
+                    "A": q.option_a,
+                    "B": q.option_b,
+                    "C": q.option_c,
+                    "D": q.option_d,
+                    "E": q.option_e,
+                },
+                **({"correct_option": q.correct_option, "explanation": q.explanation} if include_answer_key else {}),
+            }
+            for q in exam.questions
+        ],
+    }
+
+
+def build_enade_template_questions(lesson_title: str) -> list[EnadeQuestionInput]:
+    questions: list[EnadeQuestionInput] = []
+    for num in range(1, ENADE_REQUIRED_QUESTIONS + 1):
+        area = "formacao_geral" if num <= 8 else "componente_especifico"
+        correct = ["A", "B", "C", "D", "E"][(num - 1) % 5]
+        questions.append(
+            EnadeQuestionInput(
+                question_number=num,
+                competency_area=area,
+                context_text=f"Situacao-problema padrao ENADE #{num:02d} contextualizada para '{lesson_title}'.",
+                statement=f"Questao {num:02d} ({area.replace('_', ' ')}): Considerando o cenario descrito, assinale a alternativa correta.",
+                option_a=f"Alternativa A da questao {num:02d}.",
+                option_b=f"Alternativa B da questao {num:02d}.",
+                option_c=f"Alternativa C da questao {num:02d}.",
+                option_d=f"Alternativa D da questao {num:02d}.",
+                option_e=f"Alternativa E da questao {num:02d}.",
+                correct_option=correct,
+                explanation=f"Gabarito oficial ({correct}) da questao {num:02d} conforme matriz ENADE.",
+            )
+        )
+    return questions
 
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
@@ -272,10 +429,13 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
 
 def ensure_admin(current_user: dict):
     if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Apenas administradores podem cadastrar aulas.")
+        raise HTTPException(status_code=403, detail="Apenas administradores podem executar esta operacao.")
 
 
 def run_migrations():
+    if engine.dialect.name == "sqlite":
+        return
+
     with engine.begin() as connection:
         connection.execute(text("ALTER TABLE lessons ADD COLUMN IF NOT EXISTS cards_json TEXT NOT NULL DEFAULT '[]';"))
         connection.execute(text("ALTER TABLE lessons ADD COLUMN IF NOT EXISTS price NUMERIC(10, 2) NOT NULL DEFAULT 0;"))
@@ -319,7 +479,7 @@ def on_startup():
         migrate_legacy_content(db)
     finally:
         db.close()
-    logger.info("lesson-service iniciado.")
+    logger.info("lesson-service iniciado com modulo ENADE (30 questoes).")
 
 
 @app.exception_handler(Exception)
@@ -417,3 +577,211 @@ def create_lesson(
     db.refresh(lesson)
     logger.info("Aula criada: curso=%s ordem=%s cards=%s", lesson.course_id, lesson.order_index, len(cards_payload))
     return serialize_lesson(lesson)
+
+
+@app.post("/lessons/{lesson_id}/exam", status_code=status.HTTP_201_CREATED)
+def upsert_enade_exam(
+    lesson_id: int,
+    payload: EnadeExamCreate,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ensure_admin(current_user)
+    lesson = db.get(Lesson, lesson_id)
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Aula nao encontrada.")
+    if lesson.type != "atividade":
+        raise HTTPException(status_code=400, detail="A prova ENADE so pode ser associada a aulas do tipo 'atividade'.")
+
+    existing = db.query(EnadeExam).filter(EnadeExam.lesson_id == lesson_id).first()
+    if existing:
+        db.delete(existing)
+        db.flush()
+
+    exam = EnadeExam(
+        lesson_id=lesson_id,
+        title=payload.title.strip(),
+        instructions=payload.instructions.strip() if payload.instructions else None,
+        total_questions=ENADE_REQUIRED_QUESTIONS,
+        passing_score=payload.passing_score,
+        max_attempts=payload.max_attempts,
+    )
+    db.add(exam)
+    db.flush()
+
+    for q in sorted(payload.questions, key=lambda item: item.question_number):
+        db.add(
+            EnadeQuestion(
+                exam_id=exam.id,
+                question_number=q.question_number,
+                competency_area=q.competency_area,
+                context_text=q.context_text,
+                statement=q.statement.strip(),
+                option_a=q.option_a.strip(),
+                option_b=q.option_b.strip(),
+                option_c=q.option_c.strip(),
+                option_d=q.option_d.strip(),
+                option_e=q.option_e.strip(),
+                correct_option=q.correct_option.upper(),
+                explanation=q.explanation,
+            )
+        )
+
+    db.commit()
+    db.refresh(exam)
+    logger.info("Prova ENADE (30 questoes) salva para lesson_id=%s", lesson_id)
+    return serialize_exam(exam, include_answer_key=True)
+
+
+@app.post("/lessons/{lesson_id}/exam/template", status_code=status.HTTP_201_CREATED)
+def create_enade_template(
+    lesson_id: int,
+    passing_score: Decimal = Decimal("60.00"),
+    max_attempts: int = 3,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ensure_admin(current_user)
+    lesson = db.get(Lesson, lesson_id)
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Aula nao encontrada.")
+    payload = EnadeExamCreate(
+        title=f"Avaliacao ENADE - {lesson.title}",
+        instructions="Responda as 30 questoes objetivas (8 de Formacao Geral e 22 de Componente Especifico).",
+        passing_score=passing_score,
+        max_attempts=max_attempts,
+        questions=build_enade_template_questions(lesson.title),
+    )
+    return upsert_enade_exam(lesson_id, payload, current_user, db)
+
+
+@app.get("/lessons/{lesson_id}/exam")
+def get_enade_exam(
+    lesson_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    exam = db.query(EnadeExam).filter(EnadeExam.lesson_id == lesson_id).first()
+    if not exam:
+        raise HTTPException(status_code=404, detail="Prova ENADE nao cadastrada para esta aula.")
+    return serialize_exam(exam, include_answer_key=(current_user.get("role") == "admin"))
+
+
+@app.post("/lessons/{lesson_id}/exam/attempts", status_code=status.HTTP_201_CREATED)
+def submit_enade_attempt(
+    lesson_id: int,
+    payload: EnadeAttemptSubmit,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    exam = db.query(EnadeExam).filter(EnadeExam.lesson_id == lesson_id).first()
+    if not exam:
+        raise HTTPException(status_code=404, detail="Prova ENADE nao cadastrada para esta aula.")
+
+    user_id = str(current_user["sub"])
+    previous_attempts = (
+        db.query(EnadeAttempt)
+        .filter(EnadeAttempt.exam_id == exam.id, EnadeAttempt.user_id == user_id)
+        .order_by(EnadeAttempt.attempt_number.asc())
+        .all()
+    )
+    if len(previous_attempts) >= exam.max_attempts and current_user.get("role") != "admin":
+        raise HTTPException(status_code=400, detail=f"Limite maximo de {exam.max_attempts} tentativas atingido.")
+
+    normalized_answers: dict[int, str] = {}
+    for k, v in payload.answers.items():
+        try:
+            q_num = int(k)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Numero de questao invalido: {k}.") from exc
+        opt = str(v).strip().upper()
+        if opt not in VALID_OPTIONS:
+            raise HTTPException(status_code=400, detail=f"Alternativa invalida na questao {q_num}. Use A, B, C, D ou E.")
+        normalized_answers[q_num] = opt
+
+    if set(normalized_answers.keys()) != set(range(1, ENADE_REQUIRED_QUESTIONS + 1)):
+        raise HTTPException(status_code=400, detail="Todas as 30 questoes devem ser respondidas antes do envio.")
+
+    correct_count = 0
+    review = []
+    for q in exam.questions:
+        selected = normalized_answers[q.question_number]
+        is_correct = selected == q.correct_option
+        if is_correct:
+            correct_count += 1
+        review.append(
+            {
+                "question_number": q.question_number,
+                "selected_option": selected,
+                "correct_option": q.correct_option,
+                "is_correct": is_correct,
+                "explanation": q.explanation,
+            }
+        )
+
+    score = (Decimal(correct_count) / Decimal(ENADE_REQUIRED_QUESTIONS) * Decimal("100")).quantize(Decimal("0.01"))
+    passed = score >= Decimal(str(exam.passing_score))
+
+    attempt = EnadeAttempt(
+        exam_id=exam.id,
+        lesson_id=lesson_id,
+        user_id=user_id,
+        attempt_number=len(previous_attempts) + 1,
+        answers_json=json.dumps({str(k): v for k, v in normalized_answers.items()}),
+        correct_count=correct_count,
+        total_questions=ENADE_REQUIRED_QUESTIONS,
+        score=score,
+        passed=passed,
+    )
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+
+    return {
+        "attempt_id": attempt.id,
+        "attempt_number": attempt.attempt_number,
+        "attempts_remaining": max(0, exam.max_attempts - attempt.attempt_number),
+        "correct_count": correct_count,
+        "total_questions": ENADE_REQUIRED_QUESTIONS,
+        "score": float(score),
+        "passing_score": float(exam.passing_score),
+        "passed": passed,
+        "submitted_at": attempt.submitted_at,
+        "review": review,
+    }
+
+
+@app.get("/lessons/{lesson_id}/exam/status/{user_id}")
+def get_enade_status(
+    lesson_id: int,
+    user_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.get("role") != "admin" and user_id != str(current_user["sub"]):
+        raise HTTPException(status_code=403, detail="Acesso negado ao historico de outro aluno.")
+
+    exam = db.query(EnadeExam).filter(EnadeExam.lesson_id == lesson_id).first()
+    if not exam:
+        return {
+            "has_exam": False,
+            "passed": True,
+            "attempts_used": 0,
+            "max_attempts": 0,
+            "best_score": None,
+            "passing_score": None,
+        }
+
+    attempts = db.query(EnadeAttempt).filter(EnadeAttempt.exam_id == exam.id, EnadeAttempt.user_id == user_id).all()
+    best_score = max((float(a.score) for a in attempts), default=None)
+    passed = any(a.passed for a in attempts)
+    return {
+        "has_exam": True,
+        "exam_id": exam.id,
+        "title": exam.title,
+        "passed": passed,
+        "attempts_used": len(attempts),
+        "max_attempts": exam.max_attempts,
+        "best_score": best_score,
+        "passing_score": float(exam.passing_score),
+    }

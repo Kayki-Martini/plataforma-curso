@@ -1,6 +1,6 @@
 # Plataforma EAD em Microservicos - Documentacao Tecnica e Funcional
 
-Data de referencia: 30/10/2026
+Data de referencia: 03/12/2026 (Revisao do escopo M5)
 
 ## 1. Visao geral
 
@@ -29,11 +29,11 @@ O sistema cobre o fluxo principal de uma operacao EAD:
 | RF-05 | Criar aulas multimidia em sequencia, com limite de 40 aulas por curso. | Implementado |
 | RF-06 | Liberar aulas semanalmente e exigir conclusao em ordem sequencial. | Implementado |
 | RF-07 | Registrar conclusao e disponibilizar percentual de progresso e proxima aula. | Implementado |
-| RF-08 | Cobrar aulas pagas antes de registrar a conclusao e evitar cobranca duplicada. | Parcial: registro interno, sem provedor financeiro real |
+| RF-08 | Cobrar aulas pagas antes de registrar a conclusao e evitar cobranca duplicada. | Implementado (validacao Luhn + adapter mock/Stripe/Mercado Pago) |
 | RF-09 | Exibir progresso individual ao aluno e progresso da turma ao administrador. | Implementado |
 | RF-10 | Aplicar prazo de entrega de 180 dias e acesso por 360 dias apos matricula. | Implementado |
-| RF-11 | Disponibilizar atividade avaliativa com 30 questoes objetivas no padrao ENADE. | Pendente |
-| RF-12 | Efetuar debito financeiro no final da semana. | Pendente: regra e provedor precisam ser definidos |
+| RF-11 | Disponibilizar atividade avaliativa com 30 questoes objetivas no padrao ENADE. | Implementado |
+| RF-12 | Efetuar debito financeiro no final da semana. | Implementado (agendamento weekly_debit + liquidacao em lote) |
 
 ### Requisitos nao funcionais
 
@@ -182,9 +182,9 @@ Campos do perfil:
 
 Regras:
 
-- CPF unico.
-- E-mail unico no perfil.
-- Usuario comum so cria/edita o proprio perfil.
+- CPF unico, armazenado com 11 digitos, aceitando entrada com ou sem mascara. A migracao 0002 normaliza registros legados e interrompe se detectar conflitos.
+- E-mail unico no perfil, normalizado em minusculas, sem espacos externos e com formato validado.
+- Usuario comum so cria/edita o proprio perfil. Campos obrigatorios nao aceitam nulo na atualizacao. Cidades e estados sao comparados sem diferenca de caixa, acentos e espacos repetidos.
 - Admin pode listar e editar outros perfis.
 - O campo `education_level` foi adicionado com default `medio`.
 
@@ -221,7 +221,7 @@ Regras:
 
 - Capacidade maxima de 200 alunos.
 - `end_date` deve ser posterior a `start_date`.
-- `is_paid` e derivado de `price > 0`, quando nao informado.
+- `is_paid` e derivado de `price > 0`, quando nao informado. Curso pago exige preco positivo; curso gratuito tem preco zero. Valores monetarios aceitam ate duas casas decimais.
 - Resposta inclui `enrollment_window_open` e `enrollment_window_close`, calculadas como 5 e 1 semanas antes do inicio.
 
 Tabela principal: `courses`.
@@ -245,7 +245,7 @@ Regras:
 - Usuario comum so pode se matricular no proprio CPF.
 - Matricula permitida somente entre 5 e 1 semanas antes do inicio do curso.
 - Um aluno nao pode se matricular duas vezes no mesmo curso.
-- Respeita capacidade maxima do curso.
+- Respeita capacidade maxima do curso. No PostgreSQL, a criacao de matriculas e serializada por curso para proteger a lotacao e os grupos contra concorrencia.
 - Grupos automaticos de ate 5 alunos: `group_number = floor(current_count / 5) + 1`.
 - Prazo de entrega final: 180 dias apos matricula.
 - Persistencia de acesso: 360 dias apos matricula.
@@ -366,7 +366,7 @@ Regras:
 - A matricula precisa existir.
 - O periodo de acesso nao pode estar expirado.
 - A aula precisa estar liberada.
-- O valor pago precisa ser exatamente igual ao preco da aula.
+- O valor pago precisa ser exatamente igual ao preco da aula, sem arredondamento de valores com mais de duas casas decimais. Autorizacoes concorrentes para o mesmo aluno/aula sao serializadas no PostgreSQL.
 - Cartao expirado, numero invalido ou CVV invalido retornam erro.
 
 Tabela principal: `payments`.
@@ -569,9 +569,9 @@ sequenceDiagram
 | Pagamento por aula paga no momento da conclusao | Implementado |
 | Armazenar apenas metadados do cartao | Implementado |
 | Progresso individual por aluno na turma | Implementado |
-| Prova/atividade ENADE com 30 questoes objetivas | Pendente |
-| Debito financeiro no final da semana | Pendente |
-| Normalizacao de cidade/estado em tabelas proprias | Pendente |
+| Prova/atividade ENADE com 30 questoes objetivas | Implementado |
+| Debito financeiro no final da semana | Implementado |
+| Normalizacao de cidade/estado em tabelas proprias | Implementado |
 
 ## 10. Frontend
 
@@ -643,11 +643,16 @@ Resultado:
 - Frontend builda.
 - Compose valida a configuracao.
 
-## 14. Riscos e proximos passos recomendados
+## 14. Limites de implantacao e revisao
 
-1. Criar modulo de atividade/prova com 30 questoes objetivas no padrao ENADE.
-2. Definir se "debito no final da semana" significa apenas agendamento de cobranca ou liquidacao financeira real.
-3. Modelar cidades e estados como tabelas proprias se a normalizacao for requisito obrigatorio.
-4. Adicionar testes automatizados para matricula, liberacao semanal, pagamento por aula e progresso.
-5. Evoluir validacao de cartao para integracao real com provedor de pagamento, sem persistir PAN/CVV.
-6. Criar migrations versionadas formais, substituindo as migracoes simples em startup.
+As entregas do marco M5 estao descritas na secao 15. Para uso em producao, configurar segredos proprios, HTTPS, backups, tokenizacao segura de cartoes, credenciais de provedores e homologacao financeira. O modo `mock` simula autorizacoes e liquidacoes; nao realiza cobrancas reais. A liquidacao semanal depende do endpoint administrativo; nao ha agendador autonomo nesta versao.
+
+A revisao de 03/12/2026 reforca as regras de identidade, autorizacao, localidades, datas, matriculas e valores. Foram acrescentados testes de regressao. A verificacao estatica foi executada; a suite completa e o Docker Compose precisam ser executados em ambiente com dependencias instaladas. A migracao de identidade exige backup e correcao manual de eventuais conflitos legados antes de continuar. A lista inicial de cidades nao e um cadastro oficial completo de municipios.
+
+## 15. Entregas de Finalizacao (Fases 8 e 9 - Marco M5)
+
+- **Normalizacao de Cidades e Estados (`user-service`):** tabelas `states` (27 UFs brasileiras) e `cities`, chaves estrangeiras `state_id` e `city_id` em `students`, endpoints `GET /users/locations/states`, `GET /users/locations/cities` e `POST /users/locations/cities`.
+- **Prova Avaliativa ENADE (`lesson-service` + `progress-service`):** tabelas `enade_exams`, `enade_questions` (30 questoes objetivas obrigatorias A-E) e `enade_attempts`; endpoints `/lessons/{lesson_id}/exam`, `/lessons/{lesson_id}/exam/template`, `/lessons/{lesson_id}/exam/attempts` e `/lessons/{lesson_id}/exam/status/{user_id}`. Conclusao de aula com exame exige aprovacao previa no `progress-service`.
+- **Debito Financeiro Semanal e Provedor Configuravel (`payment-service`):** validacao Luhn do cartao, tabela `weekly_settlement_batches`, modo `weekly_debit` (status `scheduled` com `scheduled_debit_at` no fechamento da semana), liquidacao em lote via `POST /payments/settlements/weekly/run` e adapter configuravel (`PAYMENT_PROVIDER=mock|stripe|mercadopago`).
+- **Migracoes Versionadas (Alembic):** configuracao `alembic.ini`, `alembic/env.py` e revisoes `0001_*` nos 7 microsservicos, executadas automaticamente no entrypoint dos Dockerfiles.
+- **Testes Automatizados:** suite `tests/test_business_rules.py` cobrindo localizacao normalizada, janela/grupos/prazos de matricula, prova ENADE de 30 questoes, validacao Luhn/debito semanal e integracao de progresso.

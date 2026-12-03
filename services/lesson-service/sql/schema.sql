@@ -15,3 +15,49 @@ CREATE TABLE IF NOT EXISTS lessons (
 );
 
 CREATE INDEX IF NOT EXISTS idx_lessons_course ON lessons(course_id);
+
+CREATE TABLE IF NOT EXISTS enade_exams (
+    id SERIAL PRIMARY KEY,
+    lesson_id INTEGER NOT NULL UNIQUE REFERENCES lessons(id) ON DELETE CASCADE,
+    title VARCHAR(180) NOT NULL,
+    instructions TEXT,
+    total_questions INTEGER NOT NULL DEFAULT 30 CHECK (total_questions = 30),
+    passing_score NUMERIC(5, 2) NOT NULL DEFAULT 60.00 CHECK (passing_score > 0 AND passing_score <= 100),
+    max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts >= 1),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS enade_questions (
+    id SERIAL PRIMARY KEY,
+    exam_id INTEGER NOT NULL REFERENCES enade_exams(id) ON DELETE CASCADE,
+    question_number INTEGER NOT NULL CHECK (question_number BETWEEN 1 AND 30),
+    competency_area VARCHAR(60) NOT NULL DEFAULT 'componente_especifico',
+    context_text TEXT,
+    statement TEXT NOT NULL,
+    option_a TEXT NOT NULL,
+    option_b TEXT NOT NULL,
+    option_c TEXT NOT NULL,
+    option_d TEXT NOT NULL,
+    option_e TEXT NOT NULL,
+    correct_option CHAR(1) NOT NULL CHECK (correct_option IN ('A', 'B', 'C', 'D', 'E')),
+    explanation TEXT,
+    CONSTRAINT uq_exam_question_number UNIQUE (exam_id, question_number)
+);
+
+CREATE TABLE IF NOT EXISTS enade_attempts (
+    id SERIAL PRIMARY KEY,
+    exam_id INTEGER NOT NULL REFERENCES enade_exams(id) ON DELETE CASCADE,
+    lesson_id INTEGER NOT NULL,
+    user_id VARCHAR(50) NOT NULL,
+    attempt_number INTEGER NOT NULL,
+    answers_json TEXT NOT NULL,
+    correct_count INTEGER NOT NULL,
+    total_questions INTEGER NOT NULL DEFAULT 30,
+    score NUMERIC(5, 2) NOT NULL,
+    passed BOOLEAN NOT NULL DEFAULT FALSE,
+    submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_enade_questions_exam ON enade_questions(exam_id);
+CREATE INDEX IF NOT EXISTS idx_enade_attempts_user_lesson ON enade_attempts(user_id, lesson_id);

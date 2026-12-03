@@ -6,6 +6,11 @@ services:
       POSTGRES_DB: auth_db
       POSTGRES_USER: auth_user
       POSTGRES_PASSWORD: auth_pass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth_user -d auth_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - auth-db-data:/var/lib/postgresql/data
       - ./services/auth-service/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -17,6 +22,11 @@ services:
       POSTGRES_DB: user_db
       POSTGRES_USER: user_user
       POSTGRES_PASSWORD: user_pass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user_user -d user_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - user-db-data:/var/lib/postgresql/data
       - ./services/user-service/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -28,6 +38,11 @@ services:
       POSTGRES_DB: course_db
       POSTGRES_USER: course_user
       POSTGRES_PASSWORD: course_pass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U course_user -d course_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - course-db-data:/var/lib/postgresql/data
       - ./services/course-service/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -39,6 +54,11 @@ services:
       POSTGRES_DB: enrollment_db
       POSTGRES_USER: enrollment_user
       POSTGRES_PASSWORD: enrollment_pass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U enrollment_user -d enrollment_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - enrollment-db-data:/var/lib/postgresql/data
       - ./services/enrollment-service/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -50,6 +70,11 @@ services:
       POSTGRES_DB: lesson_db
       POSTGRES_USER: lesson_user
       POSTGRES_PASSWORD: lesson_pass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lesson_user -d lesson_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - lesson-db-data:/var/lib/postgresql/data
       - ./services/lesson-service/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -61,6 +86,11 @@ services:
       POSTGRES_DB: progress_db
       POSTGRES_USER: progress_user
       POSTGRES_PASSWORD: progress_pass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U progress_user -d progress_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - progress-db-data:/var/lib/postgresql/data
       - ./services/progress-service/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -72,6 +102,11 @@ services:
       POSTGRES_DB: payment_db
       POSTGRES_USER: payment_user
       POSTGRES_PASSWORD: payment_pass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payment_user -d payment_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - payment-db-data:/var/lib/postgresql/data
       - ./services/payment-service/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -88,7 +123,8 @@ services:
       ADMIN_REGISTRATION_CODE: ${ADMIN_REGISTRATION_CODE:-ead-admin-2026}
       SERVICE_PORT: 8000
     depends_on:
-      - auth-db
+      auth-db:
+        condition: service_healthy
     ports:
       - "8001:8000"
 
@@ -102,7 +138,8 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       SERVICE_PORT: 8000
     depends_on:
-      - user-db
+      user-db:
+        condition: service_healthy
     ports:
       - "8002:8000"
 
@@ -116,7 +153,8 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       SERVICE_PORT: 8000
     depends_on:
-      - course-db
+      course-db:
+        condition: service_healthy
     ports:
       - "8003:8000"
 
@@ -132,9 +170,12 @@ services:
       COURSE_SERVICE_URL: http://course-service:8000
       SERVICE_PORT: 8000
     depends_on:
-      - enrollment-db
-      - user-service
-      - course-service
+      enrollment-db:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      course-service:
+        condition: service_started
     ports:
       - "8004:8000"
 
@@ -153,7 +194,8 @@ services:
     volumes:
       - lesson-assets-data:/app/uploads
     depends_on:
-      - lesson-db
+      lesson-db:
+        condition: service_healthy
     ports:
       - "8005:8000"
 
@@ -172,10 +214,14 @@ services:
       USER_SERVICE_URL: http://user-service:8000
       SERVICE_PORT: 8000
     depends_on:
-      - progress-db
-      - enrollment-service
-      - lesson-service
-      - payment-service
+      progress-db:
+        condition: service_healthy
+      enrollment-service:
+        condition: service_started
+      lesson-service:
+        condition: service_started
+      payment-service:
+        condition: service_started
     ports:
       - "8006:8000"
 
@@ -191,12 +237,19 @@ services:
       LESSON_SERVICE_URL: http://lesson-service:8000
       ENROLLMENT_SERVICE_URL: http://enrollment-service:8000
       USER_SERVICE_URL: http://user-service:8000
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
+      STRIPE_API_KEY: ${STRIPE_API_KEY:-}
+      MERCADOPAGO_ACCESS_TOKEN: ${MERCADOPAGO_ACCESS_TOKEN:-}
       SERVICE_PORT: 8000
     depends_on:
-      - payment-db
-      - course-service
-      - lesson-service
-      - enrollment-service
+      payment-db:
+        condition: service_healthy
+      course-service:
+        condition: service_started
+      lesson-service:
+        condition: service_started
+      enrollment-service:
+        condition: service_started
     ports:
       - "8007:8000"
 
